@@ -73,6 +73,42 @@ cv::Mat buildMask(const cv::Mat& gray, const cv::Rect& zone, const Quad& referen
   return mask;
 }
 
+/// Seuil haut d'Otsu à 3 classes (sombre / moyen / clair) : les deux seuils t1 < t2 maximisent la
+/// variance inter-classes ; on renvoie t2. Quand la feuille est collée à un support moyennement
+/// clair (carton, mur), Otsu à 2 classes met ce support avec la feuille ; ici, il tombe dans la
+/// classe du milieu et seule la feuille reste au-dessus de t2.
+int otsu3Upper(const cv::Mat& gray) {
+  std::array<double, 256> hist{};
+  for (int y = 0; y < gray.rows; ++y) {
+    const uchar* row = gray.ptr<uchar>(y);
+    for (int x = 0; x < gray.cols; ++x) hist[row[x]] += 1;
+  }
+  // Sommes cumulées : une classe [a, b[ a w = P[b] - P[a] pixels et une somme S[b] - S[a].
+  std::array<double, 257> P{}, S{};
+  for (int i = 0; i < 256; ++i) {
+    P[i + 1] = P[i] + hist[i];
+    S[i + 1] = S[i] + i * hist[i];
+  }
+  // Maximiser sum(wk (muk - mu)^2) revient à maximiser sum(Sk^2 / wk).
+  auto term = [&](int a, int b) {
+    double w = P[b] - P[a];
+    return w > 0 ? (S[b] - S[a]) * (S[b] - S[a]) / w : 0.0;
+  };
+  double best = -1.0;
+  int t2 = 128;
+  for (int i = 1; i < 255; ++i) {
+    double c0 = term(0, i);
+    for (int j = i + 1; j < 256; ++j) {
+      double v = c0 + term(i, j) + term(j, 256);
+      if (v > best) {
+        best = v;
+        t2 = j - 1;
+      }
+    }
+  }
+  return t2;
+}
+
 std::vector<Candidate> collectCandidates(const cv::Mat& gray, const cv::Rect& zone,
                                         const cv::Mat& mask, const Quad& reference,
                                         const TrackerParams& params, double scale,
@@ -84,7 +120,10 @@ std::vector<Candidate> collectCandidates(const cv::Mat& gray, const cv::Rect& zo
 
   std::vector<std::vector<cv::Point>> contours;
   cv::findContours(opened, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-  const double minArea = params.minAreaFrac * opened.total();
+  // Aire minimale relative à l'image ENTIÈRE (pas à la zone de recherche) : sinon, une fois la
+  // zone resserrée sur un petit rectangle du décor (fenêtre), il passe le filtre et le suivi y reste
+  // collé. Un petit rectangle presque carré "ressemble" toujours à une A4 vue de biais.
+  const double minArea = params.minAreaFrac * frameArea * scale * scale;
 
   std::vector<Candidate> cands;
   for (const auto& c : contours) {
@@ -116,7 +155,7 @@ std::vector<Candidate> collectCandidates(const cv::Mat& gray, const cv::Rect& zo
 
 bool pickBest(const std::vector<Candidate>& cands, const cv::Mat& gray,
               const CameraParams& cam, const TrackerParams& params, bool haveRef,
-              double gate, Quad& detected) {
+              double gateFrac, Quad& detected) {
   if (cands.empty()) return false;
   std::vector<Candidate> sorted = cands;
   std::sort(sorted.begin(), sorted.end(), [](const Candidate& a, const Candidate& b) {
@@ -132,7 +171,9 @@ bool pickBest(const std::vector<Candidate>& cands, const cv::Mat& gray,
     Quad ord;
     cv::Mat rv, tv;
     double err = 1e9;
-    if (!bestA4Order(q, cam, ord, rv, tv, err) || err > gate) continue;
+    // Seuil relatif à la taille du quad : rejette les rectangles qui n'ont pas la forme d'une A4
+    // (fenêtre, écran), quelle que soit leur taille dans l'image.
+    if (!bestA4Order(q, cam, ord, rv, tv, err) || err > gateFrac * quadDiag(ord)) continue;
     const double score = cd.rough / (1.0 + err / std::max(0.5, params.maxReprojErr));
     if (score > bestScore) {
       bestScore = score;
@@ -168,27 +209,35 @@ bool SheetDetector::detect(const cv::Mat& gray, const Quad& reference, bool allo
     cv::GaussianBlur(roiImage, roiImage, cv::Size(3, 3), 0);
 
     double otsuThreshold = -1.0;
+    std::vector<cv::Mat> masks;
     cv::Mat mask = buildMask(roiImage, zone, reference, params_, scale, haveRef, otsuThreshold);
-    if (mask.empty()) return false;
+    if (!mask.empty()) masks.push_back(mask);
+    if (!haveRef) {
+      // Secours si Otsu à 2 classes échoue : ne garder que la classe la plus claire (la feuille).
+      cv::Mat high;
+      cv::threshold(roiImage, high, otsu3Upper(roiImage), 255, cv::THRESH_BINARY);
+      masks.push_back(high);
+    }
 
-    cv::Mat opened;
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE,
                                               cv::Size(std::max(3, (params_.openKernel | 1)),
                                                        std::max(3, (params_.openKernel | 1))));
-    cv::morphologyEx(mask, opened, cv::MORPH_OPEN, kernel);
+    const double gateFrac = haveRef ? params_.trackReprojFrac : params_.acquireReprojFrac;
+    for (const cv::Mat& m : masks) {
+      cv::Mat opened;
+      cv::morphologyEx(m, opened, cv::MORPH_OPEN, kernel);
 
-    std::vector<Candidate> cands = collectCandidates(gray, zone, opened, reference, params_, scale,
-                                                    haveRef, double(gray.total()));
-    if (cands.empty()) return false;
+      std::vector<Candidate> cands = collectCandidates(gray, zone, opened, reference, params_, scale,
+                                                      haveRef, double(gray.total()));
+      Quad detected;
+      if (cands.empty() || !pickBest(cands, gray, cam_, params_, haveRef, gateFrac, detected)) continue;
 
-    Quad detected;
-    const double gate = params_.maxReprojErr * (haveRef ? 8.0 : 4.0);
-    if (!pickBest(cands, gray, cam_, params_, haveRef, gate, detected)) return false;
-
-    out = detected;
-    searchRoi_ = zone;
-    debugMask_ = opened;
-    return true;
+      out = detected;
+      searchRoi_ = zone;
+      debugMask_ = opened;
+      return true;
+    }
+    return false;
   };
 
   if (run(roi)) return true;

@@ -64,9 +64,52 @@ cmake --build build
 cd build && ./CoursOpenCv ../input.mp4 ../input_camera.yaml
 ```
 
-Usage : `./CoursOpenCv [video] [camera.yaml]`
+Usage : `./CoursOpenCv [source] [camera.yaml] [--webcam [N]] [--size LxH]`. La source peut être une vidéo, une image, un index de webcam (`0`) ou un flux réseau (`http://...`).
 
-Touches : `Échap` ou `q` pour quitter, `Espace` pour mettre en pause.
+Touches : `Échap` ou `q` pour quitter, `Espace` pour mettre en pause, `d` pour le debug (masque et zone de recherche), `r` pour relancer la détection, `s` pour une capture d'écran (vue annotée + image brute dans `captures/`). En quittant, le programme affiche un bilan : pourcentage d'images suivies, en coasting ou perdues, et temps de calcul.
+
+### Webcam en direct
+
+```bash
+cd build && ./CoursOpenCv --webcam            # webcam 0, demandée en 1280x720 (résolution du YAML)
+./CoursOpenCv --webcam 1 --size 640x480       # autre webcam / autre résolution
+```
+
+La webcam est ouverte en MJPG (nécessaire pour le 720p à 30 fps sur la plupart des webcams USB). Si elle n'a pas la résolution du YAML, `K` est mis à l'échelle de façon **uniforme** (même facteur pour fx et fy). Pour une webcam 4:3, c'est une approximation : il faudra la calibrer pour des poses précises.
+
+**Sous WSL2**, Linux ne voit pas la webcam par défaut (`ls /dev/video*` ne renvoie rien). Il faut l'attacher avec [usbipd-win](https://github.com/dorssel/usbipd-win) :
+
+```powershell
+# Windows, PowerShell en administrateur (une seule fois) :
+winget install --exact dorssel.usbipd-win
+usbipd list                          # repérer le BUSID de la caméra (ex. "HP Wide Vision HD Camera")
+usbipd bind --busid <BUSID>
+# À chaque session (la webcam n'est alors plus disponible pour Windows) :
+usbipd attach --wsl --busid <BUSID>
+# Pour la rendre à Windows :
+usbipd detach --busid <BUSID>
+```
+
+Dans Ubuntu, `ls /dev/video*` doit ensuite lister la caméra. Si `/dev/video0` n'est pas accessible, ajouter l'utilisateur au groupe `video`.
+
+**Résolution sous usbipd.** usbipd transporte mal le flux vidéo des webcams en haute résolution : en 1280x720, seules les premières lignes de chaque image arrivent (le reste est recopié ou vert). Mesures sur la HP Wide Vision HD Camera :
+
+| Réglage | Images entières |
+|---|---|
+| MJPG 1280x720 | 3 % des lignes (inutilisable) |
+| MJPG 640x480 / 640x360 / 320x240 | 100 %, 30 fps |
+| YUYV 320x240 | 18 % |
+
+**Rejouer une session.** `--record captures/session.avi` enregistre les images brutes. On peut ensuite rejouer exactement les mêmes images pour corriger un cas difficile (`./CoursOpenCv captures/session.avi ../input_camera.yaml`).
+
+**Robustesse (testée sur un enregistrement webcam de 612 images avec la feuille).**
+- La validation de la forme A4 est **relative à la taille du quad** (2 % de sa diagonale pour accrocher, 3,5 % en suivi). Le seuil fixe en pixels laissait passer de petits rectangles du décor (fenêtre).
+- Si Otsu ne trouve rien, on essaie un **Otsu à 3 classes** (sombre / carton / blanc) et on ne garde que le blanc. Cela règle le cas « feuille presque de face » où la feuille et le carton remplissent l'image.
+- L'aire minimale est comptée sur l'image entière, et toutes les 15 images une **recherche plein cadre** vérifie qu'on ne suit pas un mauvais objet. Si une A4 nettement plus grande est ailleurs, on bascule dessus.
+- Résultat : suivi 70,8 % → **75,0 %**, et surtout plus aucun faux suivi : l'ancienne version restait accrochée à une fenêtre du fond ou à la main. Vidéo du prof inchangée (100 %).
+- Limites restantes : feuille très de biais avec les doigts sur son bord (le contour n'a plus la forme d'une A4), et feuille presque à plat vue en rasant. Dans ce dernier cas, le `K` emprunté à la caméra du prof est trop approximatif : il faut **calibrer la webcam**.
+
+Le programme détecte les images tronquées au démarrage et **repasse automatiquement en 640x360**. C'est du 16:9 comme le YAML, donc `K` est exactement divisé par 2. Sur un vrai Linux (pas WSL), le 1280x720 fonctionne normalement.
 
 À l'écran : les coins de la feuille sont numérotés de 0 à 3, le cube et le repère sont dessinés (X rouge, Y vert, Z bleu), et en haut s'affichent la distance caméra–feuille en mm et l'erreur de reprojection en pixels.
 
@@ -76,5 +119,5 @@ Touches : `Échap` ou `q` pour quitter, `Espace` pour mettre en pause.
 - **Stabilité** : la pose tremble un peu. Il faudra lisser `rvec`/`tvec` d'une image à l'autre et gérer les images où la feuille n'est pas détectée.
 - **Robustesse de la détection** : le seuil fixe (180) dépend de l'éclairage. Il faudra tester un seuil adaptatif ou la méthode d'Otsu.
 - **Calibration** : calibrer notre propre caméra avec `calibrateCamera` (damier).
-- **Tests** : image fixe (`input.jpg`), nos propres vidéos, flux webcam en direct.
+- **Tests** : image fixe (`input.jpg`), nos propres vidéos. Le flux webcam en direct est disponible (`--webcam`), reste à le valider sur la caméra du PC.
 - **Rendu** : passer l'affichage 3D en OpenGL (partie VR), et enregistrer la sortie en vidéo.

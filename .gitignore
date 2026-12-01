@@ -6,3 +6,6 @@ CMakeLists.txt
 
 #video
 *.mp4
+
+#captures d'ecran du mode webcam (touche s)
+captures/

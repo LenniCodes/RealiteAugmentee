@@ -26,6 +26,11 @@ double quadDist(const Quad& a, const Quad& b) {
   return best;
 }
 
+double quadDiag(const Quad& q) {
+  if (q.size() != 4) return 0.0;
+  return std::max(cv::norm(q[0] - q[2]), cv::norm(q[1] - q[3]));
+}
+
 Quad sortClockwise(Quad pts) {
   if (pts.size() != 4) return pts;
   cv::Point2f c(0, 0);

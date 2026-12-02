@@ -21,6 +21,7 @@ set(CORE_SRC
     src/game/physics.cpp
     src/game/tilt.cpp
     src/game/larry_builder.cpp
+    src/game/mesh.cpp
     src/game/game.cpp
     src/game/sprites.cpp
     src/game/game_renderer.cpp

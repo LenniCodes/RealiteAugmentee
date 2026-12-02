@@ -5,6 +5,7 @@
 #include "game/game.hpp"
 
 #include <string>
+#include "mesh.hpp"
 
 /// Affichage du jeu par-dessus l'image caméra. Tout est modélisé en 3D dans le repère de la
 /// feuille (mm) puis projeté avec la pose : les objets restent "posés" sur la feuille.
@@ -23,6 +24,7 @@ class GameRenderer {
 
  private:
   cv::Mat bobby_;  ///< sprite BGRA
+  Mesh bobbyModel_;
 };
 
 #endif

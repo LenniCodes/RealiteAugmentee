@@ -32,15 +32,22 @@ Ce README décrit où on en est sur la **partie AR**.
 
 ## Structure
 
+Chaque dossier de `include/` a son équivalent dans `src/` (un `.hpp` = un `.cpp`).
+
 ```
 include/
-  utils.hpp          toGrayScale, findPaperSheet
-  pose.hpp           CameraParams, orderCorners, estimatePose, drawCube
-src/
-  main.cpp           boucle vidéo : détection -> coins -> pose -> affichage
-  findPaperSheet.cpp détection de la feuille (seuil + MSER)
-  toGrayScale.cpp
-  pose.cpp           paramètres caméra, ordre des coins, solvePnP, dessin du cube
+  core/        types communs (CameraParams, TrackerParams, Quad), outils sur les quadrilatères
+  io/          sources d'images (vidéo, image, webcam, flux), chargement du YAML, ouverture webcam
+  vision/      détection de la feuille (Otsu 2 et 3 classes, contours, validation A4), affinage des bords
+  geometry/    ordre des coins, solvePnP (IPPE)
+  tracking/    SheetTracker : suivi dans le temps, flot optique, lissage One-Euro
+  render/      cube, contour de la feuille, bandeau d'infos
+  game/        jeu Bobby the evil ball : règles, physique, murs de Larry, inclinaison, rendu
+src/app/
+  main.cpp       CoursOpenCv : suivi de la feuille + cube (partie AR)
+  game_main.cpp  BobbyGame : le jeu (partie MR)
+tests/
+  test_game.cpp  tests des règles du jeu (ctest)
 input_camera.yaml    paramètres intrinsèques fournis (K, distorsion)
 ```
 

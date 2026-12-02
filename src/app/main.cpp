@@ -10,6 +10,7 @@
 
 #include "io/camera_loader.hpp"
 #include "io/frame_source.hpp"
+#include "io/webcam.hpp"
 #include "render/overlay.hpp"
 #include "tracking/sheet_tracker.hpp"
 
@@ -25,30 +26,6 @@ void usage(const char* prog) {
             << "  --size WxH    resolution demandee a la webcam (defaut 1280x720, celle du YAML)\n"
             << "  --record F    enregistre les images brutes dans F (.avi, MJPG) pour les rejouer\n"
             << "Touches : q/Echap quitter, espace pause, d debug, r reset, s capture d'ecran\n";
-}
-
-bool isIndex(const std::string& s) {
-  return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
-}
-
-/// Trame tronquée : seules les premières lignes sont arrivées (le décodeur recopie la dernière
-/// ligne reçue, ou laisse des zéros). Arrive avec une webcam passée à WSL2 par usbipd en haute
-/// résolution. Une vraie image n'a jamais deux lignes éloignées strictement identiques (bruit).
-bool looksTruncated(const cv::Mat& f) {
-  if (f.rows < 8) return false;
-  return cv::norm(f.row(f.rows / 2), f.row(f.rows - 1), cv::NORM_L1) == 0.0;
-}
-
-/// Lit quelques images après la chauffe de la caméra ; true si la plupart sont tronquées.
-bool streamTruncated(FrameSource& in, cv::Mat& frame) {
-  int truncated = 0, n = 0;
-  for (int i = 0; i < 15; ++i) {
-    if (!in.read(frame) || frame.empty()) continue;
-    if (i < 5) continue;  // premières images souvent noires
-    n++;
-    truncated += looksTruncated(frame);
-  }
-  return n > 0 && truncated * 2 > n;
 }
 
 /// Statistiques de la session : pour juger la détection en direct.
@@ -83,7 +60,7 @@ int main(int argc, char* argv[]) {
     std::string a = argv[i];
     if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
     if (a == "--webcam") {
-      src = (i + 1 < argc && isIndex(argv[i + 1])) ? argv[++i] : "0";
+      src = (i + 1 < argc && isCameraIndex(argv[i + 1])) ? argv[++i] : "0";
       positional = std::max(positional, 1);  // la source est donnée : le positionnel suivant est le YAML
     } else if (a == "--record" && i + 1 < argc) {
       recordPath = argv[++i];
@@ -106,37 +83,11 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  FrameSource in;
-  if (!in.open(src, camSize)) {
-    std::cerr << "Impossible d'ouvrir la source : " << src << std::endl;
-    if (isIndex(src))
-      std::cerr << "Webcam introuvable. Sous WSL2, la webcam doit etre attachee a Linux avec usbipd "
-                   "(voir le README, section Webcam en direct) : ls /dev/video* doit la lister.\n";
-    return 1;
-  }
-
   // Webcam : on lit des images pour connaître la résolution réellement obtenue
   // (la caméra peut refuser celle demandée) et vérifier qu'elles arrivent entières.
+  FrameSource in;
   cv::Mat frame;
-  const cv::Size fallback(640, 360);  // 16:9 comme le YAML : K est juste divisé par 2
-  if (in.live() && isIndex(src) && streamTruncated(in, frame) && camSize.area() > fallback.area()) {
-    std::cerr << "Images tronquees en " << camSize << " (bande passante USB insuffisante, frequent sous "
-                 "WSL2/usbipd) : passage en " << fallback << ".\n";
-    in.close();
-    camSize = fallback;
-    if (!in.open(src, camSize)) {
-      std::cerr << "Impossible de rouvrir la webcam " << src << std::endl;
-      return 1;
-    }
-    if (streamTruncated(in, frame))
-      std::cerr << "Toujours des images tronquees : essayer --size 320x240.\n";
-  }
-  if (!in.read(frame) || frame.empty()) {
-    std::cerr << "Aucune image recue de " << src << std::endl;
-    return 1;
-  }
-  if (in.live() && frame.size() != camSize)
-    std::cerr << "La webcam donne " << frame.size() << " au lieu de " << camSize << " demande\n";
+  if (!openSource(in, src, camSize, frame)) return 1;
 
   CameraParams cam;
   if (!loadCameraParams(camPath, cam, frame.size())) return 1;

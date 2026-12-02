@@ -1,0 +1,348 @@
+#include "game/game_renderer.hpp"
+
+#include "game/larry_builder.hpp"
+#include "game/sprites.hpp"
+
+#include <opencv2/imgproc.hpp>
+#if CV_VERSION_MAJOR >= 5
+#include <opencv2/3d.hpp>
+#else
+#include <opencv2/calib3d.hpp>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+namespace {
+
+using P3 = cv::Point3d;
+
+/// Projection du repère de la feuille vers l'image.
+class Projector {
+ public:
+  Projector(const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec) : cam_(cam), rvec_(rvec), tvec_(tvec) {
+    cv::Mat R;
+    cv::Rodrigues(rvec, R);
+    R.convertTo(R, CV_64F);
+    R_ = cv::Matx33d(R);
+    cv::Mat t;
+    tvec.convertTo(t, CV_64F);
+    t_ = cv::Vec3d(t.at<double>(0), t.at<double>(1), t.at<double>(2));
+  }
+  std::vector<cv::Point2f> project(const std::vector<P3>& pts) const {
+    std::vector<cv::Point2f> out;
+    if (pts.empty()) return out;
+    // projectPoints veut la même précision en entrée et en sortie : points 3D en float.
+    std::vector<cv::Point3f> in(pts.begin(), pts.end());
+    cv::projectPoints(in, rvec_, tvec_, cam_.K, cam_.dist, out);
+    return out;
+  }
+  cv::Point2f project(const P3& p) const { return project(std::vector<P3>{p})[0]; }
+  /// Profondeur (distance le long de l'axe optique, mm) : sert à trier du plus loin au plus proche.
+  double depth(const P3& p) const { return (R_ * cv::Vec3d(p.x, p.y, p.z) + t_)[2]; }
+  /// Pixels par mm à l'endroit du point p (pour l'épaisseur des traits et la taille des sprites).
+  double pxPerMm(const P3& p) const { return cam_.K.at<double>(0, 0) / std::max(1.0, depth(p)); }
+
+ private:
+  const CameraParams& cam_;
+  const cv::Mat& rvec_;
+  const cv::Mat& tvec_;
+  cv::Matx33d R_;
+  cv::Vec3d t_;
+};
+
+std::vector<cv::Point> toInt(const std::vector<cv::Point2f>& v) {
+  std::vector<cv::Point> o;
+  for (const auto& p : v) o.emplace_back(cvRound(p.x), cvRound(p.y));
+  return o;
+}
+
+/// Polygone semi-transparent (ombres, sang) posé sur la feuille.
+void fillBlend(cv::Mat& img, const std::vector<cv::Point2f>& poly, cv::Scalar color, double alpha) {
+  std::vector<cv::Point> pts = toInt(poly);
+  cv::Rect box = cv::boundingRect(pts) & cv::Rect(0, 0, img.cols, img.rows);
+  if (box.area() <= 0) return;
+  cv::Mat roi = img(box), layer = roi.clone();
+  for (auto& p : pts) p -= box.tl();
+  cv::fillPoly(layer, std::vector<std::vector<cv::Point>>{pts}, color, cv::LINE_AA);
+  cv::addWeighted(layer, alpha, roi, 1.0 - alpha, 0.0, roi);
+}
+
+std::vector<P3> discOnSheet(Vec2 c, double r, int n = 24) {
+  std::vector<P3> pts;
+  for (int i = 0; i < n; ++i) {
+    double a = 2 * CV_PI * i / n;
+    pts.emplace_back(c[0] + r * std::cos(a), c[1] + r * std::sin(a), 0.0);
+  }
+  return pts;
+}
+
+/// Un élément à dessiner, trié par profondeur (peintre : du plus loin au plus proche).
+struct Item {
+  double depth;
+  std::function<void(cv::Mat&)> draw;
+};
+
+// ------------------------------------------------------------------ murs
+
+struct WallStyle {
+  cv::Scalar top, side, detail;
+};
+
+WallStyle styleOf(WallType t) {
+  switch (t) {
+    case WallType::Bouncy: return {{235, 205, 90}, {200, 150, 40}, {255, 255, 255}};
+    case WallType::Spiked: return {{175, 175, 175}, {115, 115, 120}, {40, 40, 40}};
+    case WallType::Border: return {{110, 160, 200}, {70, 115, 160}, {45, 75, 110}};  // carton / bois
+    case WallType::Normal: break;
+  }
+  return {{120, 160, 225}, {60, 95, 175}, {45, 60, 105}};  // brique
+}
+
+void addWall(std::vector<Item>& items, const Projector& pj, const Wall& w, const PhysicsParams& p) {
+  const double grow = std::min(1.0, w.age / 0.35);  // le mur sort de la feuille en 0,35 s
+  const double h = (w.type == WallType::Border ? p.borderHeight : p.wallHeight) * grow;
+  const double half = p.wallThickness / 2.0;
+  Vec2 ab = w.b - w.a;
+  Vec2 n = Vec2(-ab[1], ab[0]) / std::max(1e-9, cv::norm(ab)) * half;
+  Vec2 base[4] = {w.a + n, w.b + n, w.b - n, w.a - n};
+  std::vector<P3> c;
+  for (double z : {0.0, h})
+    for (const Vec2& q : base) c.emplace_back(q[0], q[1], z);
+  std::vector<cv::Point2f> pc = pj.project(c);
+  const WallStyle st = styleOf(w.type);
+
+  // Faces : 4 côtés + dessus. Chaque face est un élément trié à part.
+  const int faces[5][4] = {{0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}, {4, 5, 6, 7}};
+  for (int f = 0; f < 5; ++f) {
+    std::vector<cv::Point2f> poly;
+    double d = 0;
+    for (int k : faces[f]) {
+      poly.push_back(pc[k]);
+      d += pj.depth(c[k]) / 4.0;
+    }
+    const bool top = f == 4, longSide = f == 0 || f == 2;
+    items.push_back({d, [poly, st, top, longSide, type = w.type](cv::Mat& img) {
+                       cv::fillConvexPoly(img, toInt(poly), top ? st.top : st.side, cv::LINE_AA);
+                       cv::polylines(img, toInt(poly), true, st.detail, 1, cv::LINE_AA);
+                       if (!longSide) return;
+                       // Détail sur les grands côtés : joints de brique ou ressort de trampoline.
+                       cv::Point2f a = (poly[0] + poly[3]) * 0.5f, b = (poly[1] + poly[2]) * 0.5f;
+                       if (type == WallType::Bouncy) {
+                         std::vector<cv::Point> zig;
+                         for (int i = 0; i <= 8; ++i) {
+                           float t = i / 8.f;
+                           cv::Point2f m = a + t * (b - a);
+                           cv::Point2f up = (i % 2 ? (poly[3] - poly[0]) : (poly[0] - poly[3])) * 0.3f;
+                           zig.push_back(m + up);
+                         }
+                         cv::polylines(img, zig, false, st.detail, 2, cv::LINE_AA);
+                       } else if (type == WallType::Normal) {
+                         cv::line(img, a, b, st.detail, 1, cv::LINE_AA);
+                         for (int i = 1; i < 4; ++i) {
+                           float t = i / 4.f;
+                           cv::Point2f m0 = poly[0] + t * (poly[1] - poly[0]), m1 = a + t * (b - a);
+                           cv::line(img, m0, m1, st.detail, 1, cv::LINE_AA);
+                         }
+                       }
+                     }});
+  }
+
+  // Pics : petites pyramides sur le dessus, pointes rouges de sang.
+  if (w.type == WallType::Spiked && grow >= 1.0) {
+    const int nSpikes = 5;
+    for (int i = 0; i < nSpikes; ++i) {
+      double t = (i + 0.5) / nSpikes;
+      Vec2 m = w.a + t * ab;
+      Vec2 u = ab / cv::norm(ab) * (cv::norm(ab) / nSpikes * 0.45);
+      std::vector<P3> s = {{m[0] - u[0], m[1] - u[1], h}, {m[0] + u[0], m[1] + u[1], h}, {m[0], m[1], h + 9.0}};
+      std::vector<cv::Point2f> ps = pj.project(s);
+      double d = pj.depth(s[2]);
+      items.push_back({d, [ps](cv::Mat& img) {
+                         cv::fillConvexPoly(img, toInt(ps), cv::Scalar(215, 215, 220), cv::LINE_AA);
+                         cv::polylines(img, toInt(ps), true, cv::Scalar(60, 60, 60), 1, cv::LINE_AA);
+                         cv::circle(img, ps[2], 2, cv::Scalar(20, 20, 200), cv::FILLED, cv::LINE_AA);
+                       }});
+    }
+  }
+}
+
+// ------------------------------------------------------------------ personnages
+
+/// Larry (ou Evil Larry) : bonhomme en bâtons debout sur la feuille, qui penche avec l'inclinaison.
+void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean, double time, double buildAnim,
+              bool evil) {
+  const double bob = 0.8 * std::sin(time * (evil ? 9.0 : 3.0));
+  const double k = 0.5;      // penchement : déplacement horizontal proportionnel à la hauteur
+  const double size = 1.3;   // échelle du personnage (dimensions ci-dessous pour size = 1)
+  auto pt = [&](double x, double y, double z) {
+    x *= size;
+    y *= size;
+    z *= size;
+    return P3(at[0] + x + k * lean[0] * z, at[1] + y + k * lean[1] * z, z + (z > 1 ? bob : 0.0));
+  };
+  const bool building = buildAnim > 0;
+  const double hand = building ? 40.0 : 21.0, handX = building ? 7.0 : 11.0;
+  std::vector<P3> j = {
+      pt(-4, 0, 0), pt(4, 0, 0),             // pieds
+      pt(0, 0, 16),                          // hanches
+      pt(0, 0, 29),                          // épaules
+      pt(-handX, 0, hand), pt(handX, 0, hand),  // mains
+      pt(0, 0, 35.5),                        // centre de la tête
+      pt(0, 0, 41),                          // dessus de la tête
+  };
+  std::vector<cv::Point2f> p = pj.project(j);
+  const double s = pj.pxPerMm(j[6]) * size;
+  const int th = std::max(2, int(std::round(1.6 * s)));
+  const int headR = std::max(4, int(std::round(5.5 * s)));
+  const cv::Scalar body = evil ? cv::Scalar(30, 30, 170) : cv::Scalar(30, 30, 30);
+  const cv::Scalar skin = evil ? cv::Scalar(60, 60, 200) : cv::Scalar(150, 190, 235);
+
+  items.push_back({pj.depth(j[2]), [=](cv::Mat& img) {
+                     cv::line(img, p[0], p[2], body, th, cv::LINE_AA);
+                     cv::line(img, p[1], p[2], body, th, cv::LINE_AA);
+                     cv::line(img, p[2], p[3], body, th, cv::LINE_AA);
+                     cv::line(img, p[3], p[4], body, th, cv::LINE_AA);
+                     cv::line(img, p[3], p[5], body, th, cv::LINE_AA);
+                     if (building) {  // brique tenue au-dessus de la tête
+                       cv::Point2f c = (p[4] + p[5]) * 0.5f;
+                       cv::Point2f half(float(5 * s), float(2.5 * s));
+                       cv::rectangle(img, c - half, c + half, cv::Scalar(60, 95, 175), cv::FILLED);
+                     }
+                     cv::circle(img, p[6], headR, skin, cv::FILLED, cv::LINE_AA);
+                     cv::circle(img, p[6], headR, body, std::max(1, th / 2), cv::LINE_AA);
+                     // Yeux
+                     cv::Point2f e(float(headR * 0.35), float(-headR * 0.1));
+                     cv::Scalar eye = evil ? cv::Scalar(0, 255, 255) : cv::Scalar(20, 20, 20);
+                     cv::circle(img, p[6] - cv::Point2f(e.x, -e.y), std::max(1, headR / 5), eye, cv::FILLED);
+                     cv::circle(img, p[6] + e, std::max(1, headR / 5), eye, cv::FILLED);
+                     if (evil) {  // cornes
+                       for (int sgn : {-1, 1}) {
+                         cv::Point2f b = p[6] + cv::Point2f(float(sgn * headR * 0.6), float(-headR * 0.7));
+                         std::vector<cv::Point2f> horn = {b, b + cv::Point2f(float(sgn * headR * 0.5), float(-headR * 0.9)),
+                                                          b + cv::Point2f(float(-sgn * headR * 0.3), 0)};
+                         cv::fillConvexPoly(img, toInt(horn), cv::Scalar(20, 20, 120), cv::LINE_AA);
+                       }
+                     } else {  // casque de chantier
+                       cv::ellipse(img, p[6] - cv::Point2f(0, float(headR * 0.25)), cv::Size(headR + 2, headR), 0, 180,
+                                   360, cv::Scalar(0, 210, 255), cv::FILLED, cv::LINE_AA);
+                       cv::line(img, p[6] + cv::Point2f(float(-headR - 4), float(-headR * 0.25)),
+                                p[6] + cv::Point2f(float(headR + 4), float(-headR * 0.25)), cv::Scalar(0, 170, 230),
+                                std::max(2, th), cv::LINE_AA);
+                     }
+                   }});
+}
+
+/// Bobby : ombre sur la feuille + sprite à la position projetée du centre de la boule.
+void addBobby(std::vector<Item>& items, const Projector& pj, const Ball& ball, const cv::Mat& sprite) {
+  const P3 center(ball.pos[0], ball.pos[1], ball.radius);
+  const cv::Point2f pc = pj.project(center);
+  const double diameter = 2.0 * ball.radius * pj.pxPerMm(center);
+  items.push_back({pj.depth(center), [&sprite, pc, diameter](cv::Mat& img) {
+                     blendSprite(img, sprite, pc, diameter);
+                   }});
+}
+
+// ------------------------------------------------------------------ HUD
+
+void outlinedText(cv::Mat& img, const std::string& s, cv::Point org, double scale, cv::Scalar color, int th) {
+  cv::putText(img, s, org, cv::FONT_HERSHEY_DUPLEX, scale, cv::Scalar(0, 0, 0), th + 3, cv::LINE_AA);
+  cv::putText(img, s, org, cv::FONT_HERSHEY_DUPLEX, scale, color, th, cv::LINE_AA);
+}
+
+void centeredText(cv::Mat& img, const std::string& s, int y, double scale, cv::Scalar color, int th) {
+  int base = 0;
+  cv::Size sz = cv::getTextSize(s, cv::FONT_HERSHEY_DUPLEX, scale, th, &base);
+  outlinedText(img, s, {(img.cols - sz.width) / 2, y}, scale, color, th);
+}
+
+}  // namespace
+
+GameRenderer::GameRenderer(const std::string& assetDir) : bobby_(loadBobbySprite(assetDir)) {}
+
+void GameRenderer::drawScene(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
+                             const Game& game, double time) const {
+  if (rvec.empty() || tvec.empty()) return;
+  Projector pj(cam, rvec, tvec);
+
+  // Posés à plat sur la feuille (sous tout le reste) : sang, ombres.
+  for (const Splat& s : game.splats()) fillBlend(img, pj.project(discOnSheet(s.pos, s.radius, 14)), {20, 10, 150}, 0.85);
+  const Ball& ball = game.ball();
+  fillBlend(img, pj.project(discOnSheet(ball.pos + Vec2(2, 2), ball.radius * 0.9)), {0, 0, 0}, 0.4);
+  const Vec2 larryPos(0, 0);
+  if (game.phase() != GamePhase::LarryCrushed && game.phase() != GamePhase::Victory)
+    fillBlend(img, pj.project(discOnSheet(larryPos, 7.0)), {0, 0, 0}, 0.3);
+
+  std::vector<Item> items;
+  for (const Wall& w : game.borders()) addWall(items, pj, w, game.physics());
+  for (const Wall& w : game.walls()) addWall(items, pj, w, game.physics());
+  if (game.phase() != GamePhase::LarryCrushed && game.phase() != GamePhase::Victory)
+    addLarry(items, pj, larryPos, game.larryLean(), time, game.buildAnim(), false);
+  if (game.evilActive()) addLarry(items, pj, game.evilPos(), game.larryLean(), time, 0.0, true);
+  if (game.phase() != GamePhase::Lost || game.lostReason().find("tombe") == std::string::npos)
+    addBobby(items, pj, ball, bobby_);
+
+  std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth > b.depth; });
+  for (const Item& it : items) it.draw(img);
+}
+
+void GameRenderer::drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 accel) const {
+  // Bandeau du haut
+  cv::Mat bar = img(cv::Rect(0, 0, img.cols, std::min(img.rows, 34)));
+  cv::Mat dark(bar.size(), bar.type(), cv::Scalar(0, 0, 0));
+  cv::addWeighted(dark, 0.55, bar, 0.45, 0, bar);
+  const LevelConfig& c = game.config();
+  std::string info = cv::format("BOBBY THE EVIL BALL  |  Niveau %d/%d  |  Murs %d/%d", c.number, kLevelCount,
+                                int(game.walls().size()), LarryBuilder::kSlots);
+  if (game.phase() == GamePhase::Playing) info += cv::format("  |  prochain mur %.0f s", std::max(0.0, game.nextWallIn()));
+  cv::putText(img, info, {8, 23}, cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+
+  const int mid = img.rows / 2;
+  const double big = img.cols / 640.0;  // taille du texte relative à la largeur de l'image
+  switch (game.phase()) {
+    case GamePhase::Ready: {
+      centeredText(img, cv::format("NIVEAU %d", c.number), mid - int(40 * big), 1.3 * big, {0, 220, 255}, 2);
+      std::string hint = c.number == 1 ? "Ecrase Larry avant qu'il ne s'enferme !"
+                         : c.number == 2 ? "Attention aux murs trampoline"
+                                         : "Murs a pics et Evil Larry veut sa REVANCHE";
+      centeredText(img, hint, mid, 0.6 * big, {255, 255, 255}, 1);
+      if (!havePose) {
+        centeredText(img, "Montre la feuille a la camera", mid + int(40 * big), 0.7 * big, {0, 200, 255}, 1);
+      } else {
+        int n = int(std::ceil(Game::kReadyTime - game.phaseTime()));
+        centeredText(img, cv::format("Tiens la feuille comme 'a plat'... %d", std::max(1, n)), mid + int(40 * big),
+                     0.7 * big, {120, 255, 120}, 1);
+      }
+      break;
+    }
+    case GamePhase::Playing:
+      if (!havePose) centeredText(img, "Feuille perdue : jeu en pause", mid, 0.8 * big, {0, 200, 255}, 2);
+      break;
+    case GamePhase::LarryCrushed:
+      centeredText(img, "LARRY ECRASE !", mid - int(10 * big), 1.4 * big, {40, 40, 230}, 3);
+      centeredText(img, "BLOOD !!!", mid + int(35 * big), 1.0 * big, {40, 40, 230}, 2);
+      break;
+    case GamePhase::Lost:
+      centeredText(img, "PERDU", mid - int(10 * big), 1.5 * big, {60, 60, 255}, 3);
+      centeredText(img, game.lostReason(), mid + int(30 * big), 0.6 * big, {255, 255, 255}, 1);
+      break;
+    case GamePhase::Victory:
+      centeredText(img, "VICTOIRE !", mid - int(10 * big), 1.5 * big, {0, 220, 255}, 3);
+      centeredText(img, "Bobby a eu tout le sang qu'il voulait", mid + int(30 * big), 0.6 * big, {255, 255, 255}, 1);
+      break;
+  }
+
+  // Niveau à bulle : où penche la feuille (et donc où roule Bobby).
+  const int R = std::max(18, img.rows / 14);
+  const cv::Point c0(img.cols - R - 12, img.rows - R - 12);
+  cv::circle(img, c0, R, cv::Scalar(30, 30, 30), cv::FILLED, cv::LINE_AA);
+  cv::circle(img, c0, R, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
+  cv::circle(img, c0, R / 3, cv::Scalar(120, 120, 120), 1, cv::LINE_AA);
+  Vec2 t = accel / std::max(1.0, game.physics().gravity);
+  double m = cv::norm(t);
+  if (m > 1.0) t /= m;
+  // X de la feuille ~ droite de l'image, Y de la feuille ~ haut de l'image (feuille vue de face).
+  cv::circle(img, c0 + cv::Point(cvRound(t[0] * (R - 5)), cvRound(-t[1] * (R - 5))), 5, cv::Scalar(40, 40, 230),
+             cv::FILLED, cv::LINE_AA);
+}

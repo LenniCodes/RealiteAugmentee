@@ -32,15 +32,22 @@ Ce README décrit où on en est sur la **partie AR**.
 
 ## Structure
 
+Chaque dossier de `include/` a son équivalent dans `src/` (un `.hpp` = un `.cpp`).
+
 ```
 include/
-  utils.hpp          toGrayScale, findPaperSheet
-  pose.hpp           CameraParams, orderCorners, estimatePose, drawCube
-src/
-  main.cpp           boucle vidéo : détection -> coins -> pose -> affichage
-  findPaperSheet.cpp détection de la feuille (seuil + MSER)
-  toGrayScale.cpp
-  pose.cpp           paramètres caméra, ordre des coins, solvePnP, dessin du cube
+  core/        types communs (CameraParams, TrackerParams, Quad), outils sur les quadrilatères
+  io/          sources d'images (vidéo, image, webcam, flux), chargement du YAML, ouverture webcam
+  vision/      détection de la feuille (Otsu 2 et 3 classes, contours, validation A4), affinage des bords
+  geometry/    ordre des coins, solvePnP (IPPE)
+  tracking/    SheetTracker : suivi dans le temps, flot optique, lissage One-Euro
+  render/      cube, contour de la feuille, bandeau d'infos
+  game/        jeu Bobby the evil ball : règles, physique, murs de Larry, inclinaison, rendu
+src/app/
+  main.cpp       CoursOpenCv : suivi de la feuille + cube (partie AR)
+  game_main.cpp  BobbyGame : le jeu (partie MR)
+tests/
+  test_game.cpp  tests des règles du jeu (ctest)
 input_camera.yaml    paramètres intrinsèques fournis (K, distorsion)
 ```
 
@@ -112,6 +119,37 @@ Dans Ubuntu, `ls /dev/video*` doit ensuite lister la caméra. Si `/dev/video0` n
 Le programme détecte les images tronquées au démarrage et **repasse automatiquement en 640x360**. C'est du 16:9 comme le YAML, donc `K` est exactement divisé par 2. Sur un vrai Linux (pas WSL), le 1280x720 fonctionne normalement.
 
 À l'écran : les coins de la feuille sont numérotés de 0 à 3, le cube et le repère sont dessinés (X rouge, Y vert, Z bleu), et en haut s'affichent la distance caméra–feuille en mm et l'erreur de reprojection en pixels.
+
+## Partie MR : Bobby the evil ball
+
+> Bobby, la boule maléfique, ne veut qu'une chose : du SANG. Incline la feuille pour faire rouler Bobby et écraser Larry le bâtisseur. Mais Larry construit des murs du côté d'où tu arrives...
+
+```bash
+cd build && ./BobbyGame                 # webcam 0 (même repli 640x360 que CoursOpenCv sous WSL2)
+./BobbyGame ../captures/session.avi     # ou une vidéo enregistrée
+```
+
+**Jouer.** Au début de chaque niveau, un compte à rebours de 3 s : tiens la feuille dans la position qui sera « à plat ». Ensuite, incliner la feuille par rapport à cette position fait rouler Bobby (le niveau à bulle en bas à droite montre la pente). Bobby doit arriver **assez vite** sur Larry pour l'écraser, sinon il rebondit. Tu as les mains prises par la feuille : les niveaux s'enchaînent et recommencent tout seuls.
+
+| Niveau | Contenu |
+|---|---|
+| 1 | Larry, Bobby, et un mur toutes les 10 s (plus un mur « réflexe » quand Bobby fonce sur lui) |
+| 2 | + murs **trampoline** (bleus) : renvoient Bobby plus vite, difficile à contrôler |
+| 3 | + murs **à pics** (gris) : mort au contact, et **Evil Larry** (rouge, cornes) qui poursuit Bobby pour sa REVANCHE |
+
+Une **enceinte** (murs bas couleur carton) borde la feuille : Bobby rebondit dessus au lieu de tomber dans le vide.
+
+**Perdu si** Bobby touche un mur à pics, se fait attraper par Evil Larry, ou si Larry a construit **6 murs** : il est alors enfermé et intouchable.
+
+Touches : `q` quitter, `Espace` recommencer le niveau, `1`/`2`/`3` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `r` relancer la détection, `s` capture d'écran.
+
+**Comment ça marche** (`include/game/`, `src/game/`) :
+- **Repère** : celui de la feuille, en mm (origine au centre, Z vers la caméra). Larry est à l'origine. Tout est modélisé en 3D puis projeté avec la pose de la feuille (`projectPoints`), comme le cube : les objets restent posés sur la feuille.
+- **Gravité** (`TiltGravity`) : on ne connaît pas la vraie verticale (caméra penchée, feuille tenue debout). On mémorise la pose de repos pendant le compte à rebours, et on fait comme si la feuille y était à plat. La gravité « vers le bas » est alors exprimée dans le repère de la feuille courante : `g_feuille = R^T · R_repos · (0, 0, -1)`. Sa composante dans le plan accélère Bobby.
+- **Physique** (`physics.cpp`) : pas fixe de 1/240 s, découplé des images de la caméra. Euler semi-implicite, frottement, collisions cercle / segment épais avec un coefficient de restitution qui dépend du type de mur (0,35 normal, 0,5 enceinte, 1,5 + une impulsion pour le trampoline). La vitesse est volontairement faible pour qu'on garde le contrôle en tenant la feuille à la main : gravité de 1000 mm/s² pour 90°, frottement 1,2/s, plafond 420 mm/s. À 20° d'inclinaison, Bobby plafonne vers 280 mm/s. Tout se règle dans `PhysicsParams` (`include/game/game_types.hpp`).
+- **Algorithme de Larry** (`LarryBuilder`) : les murs sont les 6 côtés d'un hexagone autour de Larry. Chaque nouveau mur va sur le côté libre **le plus en face de Bobby**, jamais sur Bobby lui-même. Larry construit à intervalle régulier, et par réflexe quand Bobby fonce sur lui, avec un temps de recharge par niveau.
+- **Rendu** (`GameRenderer`) : tri du plus loin au plus proche (algorithme du peintre), ombre et taches de sang dessinées à plat sur la feuille. Bobby est un sprite : `assets/bobby.png` (avec transparence) s'il existe, sinon une boule rouge générée par le code (ombrage, reflet, tête de méchant).
+- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 22 règles : inclinaison, rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, Evil Larry, pause quand la feuille est perdue.
 
 ## Limites connues et prochaines étapes
 

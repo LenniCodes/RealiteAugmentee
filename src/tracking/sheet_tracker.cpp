@@ -55,6 +55,7 @@ SheetTracker::SheetTracker(const CameraParams& cam, const TrackerParams& p)
 void SheetTracker::reset() {
   state_ = TrackState::Lost;
   coast_ = 0;
+  sinceFullScan_ = 0;
   raw_.clear();
   smooth_.clear();
   pred_.clear();
@@ -88,15 +89,31 @@ bool SheetTracker::process(const cv::Mat& frame, double dt) {
     }
   }
 
+  // Garde-fou contre un mauvais accrochage (ex. une fenêtre du décor) : en suivi, la recherche ne
+  // regarde qu'autour de l'objet suivi. De temps en temps, on cherche dans toute l'image ; si une
+  // A4 valide nettement plus grande est ailleurs, on repart sur elle comme pour un accrochage.
+  if (found && state_ == TrackState::Tracking && params_.fullScanEvery > 0 &&
+      ++sinceFullScan_ >= params_.fullScanEvery) {
+    sinceFullScan_ = 0;
+    Quad alt;
+    const double area = polyArea(det);
+    if (detector_.detect(gray_, Quad(), true, alt) && polyArea(alt) > 1.5 * area &&
+        quadDist(alt, det) > 0.5 * std::sqrt(area)) {
+      reset();
+      det = alt;
+      found = true;
+    }
+  }
+
   cv::Mat rv, tv;
   double err = 1e9;
   if (found) {
     Quad cand;
     if (state_ == TrackState::Lost) {
-      found = bestA4Order(det, cam_, cand, rv, tv, err) && err < params_.maxReprojErr * 4.0;
+      found = bestA4Order(det, cam_, cand, rv, tv, err) && err < params_.acquireReprojFrac * quadDiag(cand);
     } else {
       cand = alignToReference(sortClockwise(det), raw_);
-      found = estimatePose(cand, cam_, rv, tv, &err) && err < params_.maxReprojErr * 8.0;
+      found = estimatePose(cand, cam_, rv, tv, &err) && err < params_.trackReprojFrac * quadDiag(cand);
       if (found && pred_.size() == 4) {
         double jump = 0.0;
         for (int i = 0; i < 4; ++i) jump += cv::norm(cand[i] - pred_[i]) / 4.0;

@@ -38,6 +38,7 @@ class SheetTracker {
   cv::Mat tvec_;
   TrackState state_ = TrackState::Lost;
   int coast_ = 0;
+  int sinceFullScan_ = 0;  ///< images depuis la dernière recherche plein cadre
   double reprojErr_ = 1e9;
 };
 

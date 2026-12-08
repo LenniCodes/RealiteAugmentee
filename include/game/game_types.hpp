@@ -17,11 +17,22 @@ struct Wall {
   double age = 0.0;                  ///< secondes depuis la construction (animation de montée)
 };
 
-/// Bobby, la boule.
+/// Bobby, la boule. Petit par rapport à la feuille (297 x 210 mm) pour laisser de la place au
+/// jeu : Larry a de quoi barrer le chemin, et le joueur de quoi le contourner.
 struct Ball {
   Vec2 pos;
   Vec2 vel;
-  double radius = 14.0;  ///< mm
+  double radius = 8.0;  ///< mm
+};
+
+/// Boule de feu lancée par Larry (niveau 3). Larry la lance par-dessus ses propres murs ; elle
+/// s'éteint sur l'enceinte et sur les barricades.
+struct Fireball {
+  Vec2 pos;
+  Vec2 vel;
+  Vec2 target;           ///< point visé (là où Larry prévoit que Bobby sera)
+  double radius = 4.0;   ///< mm
+  double age = 0.0;
 };
 
 /// Réglages physiques (mm, s).
@@ -31,14 +42,17 @@ struct PhysicsParams {
   double gravity = 1000.0;         ///< accélération pour une inclinaison de 90° (très adoucie)
   double damping = 1.2;            ///< frottement de roulement (1/s) : Bobby s'arrête vite si on remet à plat
   double maxSpeed = 420.0;
-  double wallThickness = 6.0;
-  double wallHeight = 22.0;
-  double borderHeight = 12.0;      ///< murs d'enceinte, plus bas pour ne pas cacher la feuille
+  // Tailles réduites (~0,6x) : la feuille paraît plus grande, Larry a de la place pour manœuvrer.
+  double wallThickness = 4.0;
+  double wallHeight = 13.0;
+  double borderHeight = 8.0;       ///< murs d'enceinte, plus bas pour ne pas cacher la feuille
+  double fortressRadius = 30.0;    ///< distance de Larry au milieu des murs de son hexagone
+  double barricadeLength = 30.0;   ///< murs que Larry pose au milieu du terrain
   double wallRestitution = 0.35;   ///< mur normal : Bobby repart moins vite
   double borderRestitution = 0.5;  ///< enceinte
   double bouncyRestitution = 1.5;  ///< trampoline : Bobby repart plus vite...
   double bouncyKick = 150.0;       ///< ... avec une impulsion en plus
-  double larryRadius = 13.0;
+  double larryRadius = 7.5;
   double killSpeed = 110.0;        ///< vitesse min pour écraser Larry (sinon Bobby rebondit dessus)
   double step = 1.0 / 240.0;       ///< pas fixe de la simulation
 };
@@ -51,8 +65,10 @@ struct LevelConfig {
   double reactCooldown = 0.0;   ///< délai minimal entre deux murs "réflexes"
   double bouncyChance = 0.0;    ///< probabilité qu'un mur soit un trampoline
   double spikedChance = 0.0;    ///< probabilité qu'un mur soit à pics
-  bool evilLarry = false;       ///< Evil Larry poursuit Bobby
-  double evilSpeed = 0.0;       ///< vitesse d'Evil Larry (mm/s)
+  int maxBarricades = 0;        ///< murs que Larry peut poser sur le chemin de Bobby (0 = aucun)
+  double barricadePeriod = 0.0; ///< délai entre deux barricades (s)
+  double fireballPeriod = 0.0;  ///< Larry lance une boule de feu toutes les N s (0 = jamais)
+  double fireballSpeed = 0.0;   ///< vitesse des boules de feu (mm/s)
 };
 
 constexpr int kLevelCount = 3;

@@ -1,13 +1,18 @@
 #ifndef IO_FRAME_SOURCE_HPP
 #define IO_FRAME_SOURCE_HPP
 
+#include "io/mjpeg_pipe.hpp"
+
 #include <opencv2/videoio.hpp>
+#include <memory>
 #include <string>
 
 class FrameSource {
  public:
-  /// `path` : fichier vidéo, image fixe, index de webcam ("0", "1"...) ou flux réseau
-  /// ("http://...", "rtsp://..."). `camSize` : résolution demandée à une webcam (0x0 = celle par défaut).
+  /// `path` : fichier vidéo, image fixe, index de webcam ("0", "1"...), flux réseau
+  /// ("http://...", "rtsp://..."), flux MJPEG sur la sortie d'une commande ("cmd:<commande>"),
+  /// ou "droidcam[:port]" : caméra du casque (appli DroidCam, port relié au PC par `adb forward`).
+  /// `camSize` : résolution demandée à une webcam (0x0 = celle par défaut).
   bool open(const std::string& path, cv::Size camSize = cv::Size());
   void close();
   bool read(cv::Mat& frame);
@@ -17,6 +22,7 @@ class FrameSource {
 
  private:
   cv::VideoCapture cap_;
+  std::unique_ptr<MjpegPipe> pipe_;
   cv::Mat still_;
   bool live_ = false;
 };

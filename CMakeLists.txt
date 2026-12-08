@@ -11,6 +11,8 @@ set(CORE_SRC
     src/io/camera_loader.cpp
     src/io/frame_source.cpp
     src/io/webcam.cpp
+    src/io/mjpeg_server.cpp
+    src/io/mjpeg_pipe.cpp
     src/geometry/pose_estimator.cpp
     src/vision/edge_refiner.cpp
     src/vision/sheet_detector.cpp
@@ -21,13 +23,35 @@ set(CORE_SRC
     src/game/physics.cpp
     src/game/tilt.cpp
     src/game/larry_builder.cpp
+    src/game/larry_ai.cpp
     src/game/game.cpp
     src/game/sprites.cpp
     src/game/game_renderer.cpp
+    src/game/pause_menu.cpp
+    src/audio/sound.cpp
+    src/audio/synth.cpp
+    src/audio/game_sounds.cpp
+    src/audio/audio_output.cpp
+    src/audio/browser_audio_output.cpp
 )
 
 add_library(reva_core STATIC ${CORE_SRC})
 target_include_directories(reva_core PUBLIC include)
+
+# Son du jeu : SDL2 si disponible (sudo apt install libsdl2-dev), sinon le jeu reste muet.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(SDL2 QUIET sdl2)
+endif()
+if(SDL2_FOUND)
+    message(STATUS "Son : SDL2 ${SDL2_VERSION}")
+    target_compile_definitions(reva_core PRIVATE REVA_HAVE_SDL2)
+    target_include_directories(reva_core PRIVATE ${SDL2_INCLUDE_DIRS})
+    target_link_directories(reva_core PUBLIC ${SDL2_LIBRARY_DIRS})
+    target_link_libraries(reva_core PUBLIC ${SDL2_LIBRARIES})
+else()
+    message(STATUS "Son : SDL2 introuvable, jeu muet")
+endif()
 
 find_package(OpenCV QUIET)
 if(OpenCV_FOUND)
@@ -48,6 +72,10 @@ target_link_libraries(CoursOpenCv PRIVATE reva_core)
 # Jeu "Bobby the evil ball" (partie MR)
 add_executable(BobbyGame src/app/game_main.cpp)
 target_link_libraries(BobbyGame PRIVATE reva_core)
+
+# Rejoue une vidéo dans le suivi de la feuille et mesure les décrochages (réglage hors ligne)
+add_executable(replay_tracker tools/replay_tracker.cpp)
+target_link_libraries(replay_tracker PRIVATE reva_core)
 
 # Tests des règles du jeu (sans caméra) : ctest
 enable_testing()

@@ -15,7 +15,7 @@ class LarryBuilder {
   static constexpr int kSlots = 6;
 
   /// `apothem` : distance de Larry au milieu de chaque mur (mm).
-  explicit LarryBuilder(double apothem = 50.0) : apothem_(apothem) {}
+  explicit LarryBuilder(double apothem = PhysicsParams().fortressRadius) : apothem_(apothem) {}
 
   /// Côté libre le plus en face de Bobby, sans le recouvrir (distance > `clearance` mm).
   /// -1 si aucun côté ne convient.

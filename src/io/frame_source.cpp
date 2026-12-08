@@ -3,9 +3,40 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <cctype>
+#ifdef __linux__
+#include <unistd.h>
+#endif
+
+namespace {
+
+/// "droidcam" ou "droidcam:PORT" -> commande qui lit le flux MJPEG de DroidCam.
+/// Le port est relié au PC par `adb forward tcp:PORT tcp:PORT` (localhost de Windows) ; sous WSL2
+/// on passe donc par le curl.exe de Windows, qui voit ce localhost.
+std::string droidcamCommand(const std::string& path) {
+  std::string port = path.size() > 9 ? path.substr(9) : "4747";
+  std::string base = "http://127.0.0.1:" + port;
+  std::string curl = "curl";
+#ifdef __linux__
+  if (access("/mnt/c/Windows/System32/curl.exe", X_OK) == 0) curl = "/mnt/c/Windows/System32/curl.exe";
+#endif
+  // DroidCam n'accepte qu'un client : si une partie précédente est restée "connectée" (jeu fermé
+  // brutalement), il répond "DroidCam busy". On reprend donc toujours la main avec /override
+  // (sans effet quand personne n'est connecté) avant de lire le flux.
+  return curl + " -s -m 3 -o /dev/null " + base + "/override; sleep 1; exec " + curl + " -s -N " + base + "/video";
+}
+
+}  // namespace
 
 bool FrameSource::open(const std::string& path, cv::Size camSize) {
   if (path.empty()) return false;
+  if (path.rfind("droidcam", 0) == 0) return open("cmd:" + droidcamCommand(path), camSize);
+  if (path.rfind("cmd:", 0) == 0) {
+    live_ = true;
+    pipe_ = std::make_unique<MjpegPipe>();
+    if (pipe_->open(path.substr(4))) return true;
+    pipe_.reset();
+    return false;
+  }
   bool isNumber = !path.empty() && path.find_first_not_of("0123456789") == std::string::npos;
   if (isNumber) {
     live_ = true;
@@ -46,12 +77,14 @@ bool FrameSource::open(const std::string& path, cv::Size camSize) {
 }
 
 void FrameSource::close() {
+  pipe_.reset();
   cap_.release();
   still_.release();
   live_ = false;
 }
 
 bool FrameSource::read(cv::Mat& frame) {
+  if (pipe_) return pipe_->read(frame);
   if (!still_.empty()) {
     frame = still_.clone();
     return true;
@@ -63,11 +96,13 @@ bool FrameSource::read(cv::Mat& frame) {
 }
 
 cv::Size FrameSource::size() const {
+  if (pipe_) return pipe_->size();
   if (!still_.empty()) return still_.size();
   return {int(cap_.get(cv::CAP_PROP_FRAME_WIDTH)), int(cap_.get(cv::CAP_PROP_FRAME_HEIGHT))};
 }
 
 double FrameSource::fps() const {
+  if (pipe_) return 0.0;  // flux en direct : on suit l'horloge
   return still_.empty() ? cap_.get(cv::CAP_PROP_FPS) : 0.0;
 }
 

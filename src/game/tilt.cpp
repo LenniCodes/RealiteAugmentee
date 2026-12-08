@@ -22,6 +22,23 @@ void TiltGravity::calibrate(const cv::Mat& rvec) {
   calibrated_ = true;
 }
 
+cv::Matx33d worldFromHeadCamera(const cv::Vec4d& q) {
+  const double x = q[0], y = q[1], z = q[2], w = q[3];
+  const cv::Matx33d head(1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                         2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                         2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y));
+  // Axes de la caméra OpenCV dans le repère de la tête WebXR : Y et Z sont retournés.
+  const cv::Matx33d headFromCam(1, 0, 0, 0, -1, 0, 0, 0, -1);
+  return head * headFromCam;
+}
+
+cv::Mat sheetPoseInWorld(const cv::Mat& rvec, const cv::Matx33d& worldFromCam) {
+  if (rvec.empty()) return rvec;
+  cv::Mat R(worldFromCam * rotation(rvec)), out;
+  cv::Rodrigues(R, out);
+  return out;
+}
+
 Vec2 TiltGravity::accel(const cv::Mat& rvec, double g) const {
   if (!calibrated_ || rvec.empty()) return Vec2(0, 0);
   // Gravité exprimée dans le repère de la feuille actuelle : R^T * bas_caméra.

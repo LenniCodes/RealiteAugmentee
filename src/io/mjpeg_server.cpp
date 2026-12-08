@@ -1,0 +1,240 @@
+#include "io/mjpeg_server.hpp"
+
+#include <opencv2/imgcodecs.hpp>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstring>
+#include <iostream>
+
+namespace {
+
+/// Page de secours si aucune page n'a été déposée : le flux seul.
+const char* kFallbackPage = R"(<!DOCTYPE html><html><head><meta charset="utf-8"><title>Bobby</title>
+<style>html,body{margin:0;height:100%;background:#000}img{width:100%;height:100%;object-fit:contain}</style>
+</head><body><img src="/stream"></body></html>)";
+
+bool sendAll(int fd, const void* data, size_t len) {
+  const char* p = static_cast<const char*>(data);
+  while (len > 0) {
+    ssize_t n = ::send(fd, p, len, MSG_NOSIGNAL);
+    if (n <= 0) return false;
+    p += n;
+    len -= size_t(n);
+  }
+  return true;
+}
+
+bool sendStr(int fd, const std::string& s) { return sendAll(fd, s.data(), s.size()); }
+
+constexpr size_t kMaxEvents = 64;
+
+}  // namespace
+
+MjpegServer::MjpegServer(int port, int jpegQuality) : port_(port), quality_(jpegQuality) {}
+
+MjpegServer::~MjpegServer() {
+  running_ = false;
+  if (listenFd_ >= 0) {
+    ::shutdown(listenFd_, SHUT_RDWR);
+    ::close(listenFd_);
+  }
+  frameCv_.notify_all();
+  eventsCv_.notify_all();
+  if (acceptThread_.joinable()) acceptThread_.join();
+  std::lock_guard<std::mutex> lock(workersMutex_);
+  for (std::thread& t : workers_)
+    if (t.joinable()) t.join();
+}
+
+bool MjpegServer::start() {
+  listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (listenFd_ < 0) return false;
+  int yes = 1;
+  ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  addr.sin_port = htons(uint16_t(port_));
+  if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(listenFd_, 16) != 0) {
+    std::cerr << "Diffusion : port " << port_ << " indisponible (" << std::strerror(errno) << ")\n";
+    ::close(listenFd_);
+    listenFd_ = -1;
+    return false;
+  }
+  running_ = true;
+  acceptThread_ = std::thread(&MjpegServer::acceptLoop, this);
+  return true;
+}
+
+void MjpegServer::publish(const cv::Mat& bgr) {
+  if (!running_ || clients_ == 0) return;  // personne ne regarde : on n'encode pas
+  auto buf = std::make_shared<std::vector<uchar>>();
+  cv::imencode(".jpg", bgr, *buf, {cv::IMWRITE_JPEG_QUALITY, quality_});
+  {
+    std::lock_guard<std::mutex> lock(frameMutex_);
+    jpeg_ = buf;
+    frameId_++;
+  }
+  frameCv_.notify_all();
+}
+
+void MjpegServer::setFile(const std::string& name, const std::string& contentType,
+                          std::vector<unsigned char> data) {
+  std::lock_guard<std::mutex> lock(filesMutex_);
+  files_[name] = {contentType, std::make_shared<const std::vector<unsigned char>>(std::move(data))};
+}
+
+void MjpegServer::sendEvent(const std::string& text) {
+  {
+    std::lock_guard<std::mutex> lock(eventsMutex_);
+    events_.push_back(text);
+    if (events_.size() > kMaxEvents) events_.pop_front();
+    eventsEnd_++;
+  }
+  eventsCv_.notify_all();
+}
+
+namespace {
+double nowSeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void MjpegServer::pushHeadOrientation(const cv::Vec4d& q) {
+  const double n = cv::norm(q);
+  if (!(n > 0.5 && n < 1.5)) return;  // quaternion abîmé
+  std::lock_guard<std::mutex> lock(poseMutex_);
+  const double t = nowSeconds();
+  poses_.emplace_back(t, q / n);
+  while (!poses_.empty() && poses_.front().first < t - 2.0) poses_.pop_front();
+}
+
+bool MjpegServer::headOrientation(double delay, cv::Vec4d& q) const {
+  std::lock_guard<std::mutex> lock(poseMutex_);
+  const double t = nowSeconds();
+  if (poses_.empty() || poses_.back().first < t - 0.5) return false;  // la page n'envoie plus rien
+  // La plus proche de l'instant voulu : l'image de la caméra arrive avec du retard, il faut
+  // l'orientation de la tête au moment où elle a été prise.
+  const double target = t - delay;
+  double best = 1e9;
+  for (const auto& p : poses_) {
+    const double d = std::abs(p.first - target);
+    if (d < best) {
+      best = d;
+      q = p.second;
+    }
+  }
+  return true;
+}
+
+void MjpegServer::acceptLoop() {
+  while (running_) {
+    int fd = ::accept(listenFd_, nullptr, nullptr);
+    if (fd < 0) {
+      if (!running_) break;
+      continue;
+    }
+    int yes = 1;
+    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));  // pas de retard sur les petits envois
+    std::lock_guard<std::mutex> lock(workersMutex_);
+    workers_.emplace_back(&MjpegServer::serve, this, fd);
+  }
+}
+
+void MjpegServer::serve(int fd) {
+  char req[4096] = {0};
+  ssize_t n = ::recv(fd, req, sizeof(req) - 1, 0);
+  std::string path = "/";
+  if (n > 0) {
+    std::string r(req, size_t(n));
+    size_t a = r.find(' '), b = r.find(' ', a + 1);
+    if (a != std::string::npos && b != std::string::npos) path = r.substr(a + 1, b - a - 1);
+  }
+  path = path.substr(0, path.find('?'));
+
+  if (path == "/stream") return serveStream(fd);
+  if (path == "/events") return serveEvents(fd);
+  if (path == "/pose") {
+    cv::Vec4d q;
+    if (n > 0 && std::sscanf(req, "GET /pose?q=%lf,%lf,%lf,%lf", &q[0], &q[1], &q[2], &q[3]) == 4)
+      pushHeadOrientation(q);
+    sendStr(fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    ::close(fd);
+    return;
+  }
+
+  std::string name = path == "/" ? "index.html" : path.substr(1);
+  File file;
+  {
+    std::lock_guard<std::mutex> lock(filesMutex_);
+    auto it = files_.find(name);
+    if (it != files_.end()) file = it->second;
+  }
+  if (!file.data && name == "index.html")
+    file = {"text/html; charset=utf-8",
+            std::make_shared<const std::vector<unsigned char>>(kFallbackPage, kFallbackPage + std::strlen(kFallbackPage))};
+  if (!file.data) {
+    sendStr(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  } else {
+    sendStr(fd, "HTTP/1.1 200 OK\r\nContent-Type: " + file.type + "\r\nCache-Control: no-store\r\n"
+                "Connection: close\r\nContent-Length: " + std::to_string(file.data->size()) + "\r\n\r\n");
+    sendAll(fd, file.data->data(), file.data->size());
+  }
+  ::close(fd);
+}
+
+void MjpegServer::serveStream(int fd) {
+  clients_++;
+  bool ok = sendStr(fd, "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+                        "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+  unsigned long seen = 0;
+  while (ok && running_) {
+    std::shared_ptr<const std::vector<uchar>> img;
+    {
+      std::unique_lock<std::mutex> lock(frameMutex_);
+      frameCv_.wait_for(lock, std::chrono::seconds(1), [&] { return !running_ || frameId_ != seen; });
+      if (!running_) break;
+      if (frameId_ == seen) continue;  // pas de nouvelle image : on attend encore
+      seen = frameId_;
+      img = jpeg_;
+    }
+    ok = sendStr(fd, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + std::to_string(img->size()) +
+                         "\r\n\r\n") &&
+         sendAll(fd, img->data(), img->size()) && sendStr(fd, "\r\n");
+  }
+  clients_--;
+  ::close(fd);
+}
+
+void MjpegServer::serveEvents(int fd) {
+  bool ok = sendStr(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+                        "Connection: keep-alive\r\n\r\n: ok\n\n");
+  unsigned long next;
+  {
+    std::lock_guard<std::mutex> lock(eventsMutex_);
+    next = eventsEnd_;  // une page qui arrive ne rejoue pas les vieux sons
+  }
+  while (ok && running_) {
+    std::vector<std::string> batch;
+    {
+      std::unique_lock<std::mutex> lock(eventsMutex_);
+      eventsCv_.wait_for(lock, std::chrono::seconds(10), [&] { return !running_ || eventsEnd_ != next; });
+      if (!running_) break;
+      const unsigned long first = eventsEnd_ - events_.size();
+      if (next < first) next = first;  // page trop lente : on saute les plus vieux
+      for (; next < eventsEnd_; ++next) batch.push_back(events_[next - first]);
+    }
+    if (batch.empty()) {
+      ok = sendStr(fd, ": ping\n\n");  // garde la connexion ouverte
+      continue;
+    }
+    for (const std::string& e : batch) ok = ok && sendStr(fd, "data: " + e + "\n\n");
+  }
+  ::close(fd);
+}

@@ -13,7 +13,7 @@ class GameRenderer {
   /// `assetDir` : dossier où chercher bobby.png (sinon boule générée).
   explicit GameRenderer(const std::string& assetDir = "assets");
 
-  /// Scène 3D : taches de sang, murs, Larry, Evil Larry et Bobby, du plus loin au plus proche.
+  /// Scène 3D : taches de sang, murs, Larry, boules de feu et Bobby, du plus loin au plus proche.
   /// `time` : horloge pour les petites animations (s).
   void drawScene(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
                  const Game& game, double time) const;
@@ -21,8 +21,13 @@ class GameRenderer {
   /// Bandeau, messages de phase et niveau à bulle (2D, par-dessus tout).
   void drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 accel) const;
 
+  /// Affiche ce que pense Larry : trajectoire prévue, plus court chemin, point visé.
+  void setShowThoughts(bool on) { showThoughts_ = on; }
+  bool showThoughts() const { return showThoughts_; }
+
  private:
   cv::Mat bobby_;  ///< sprite BGRA
+  bool showThoughts_ = false;
 };
 
 #endif

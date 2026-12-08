@@ -43,6 +43,7 @@ include/
   tracking/    SheetTracker : suivi dans le temps, flot optique, lissage One-Euro
   render/      cube, contour de la feuille, bandeau d'infos
   game/        jeu Bobby the evil ball : règles, physique, murs de Larry, inclinaison, rendu
+  audio/       son du jeu : bruitages synthétisés, lecture .wav, mixage SDL2, sons selon les événements
 src/app/
   main.cpp       CoursOpenCv : suivi de la feuille + cube (partie AR)
   game_main.cpp  BobbyGame : le jeu (partie MR)
@@ -57,7 +58,7 @@ Dépendances : CMake, un compilateur C++ et OpenCV 4. Le code est testé avec Op
 
 ```bash
 # Ubuntu / Debian
-sudo apt install build-essential cmake ninja-build libopencv-dev
+sudo apt install build-essential cmake ninja-build libopencv-dev libsdl2-dev   # libsdl2-dev : son du jeu (facultatif)
 # ou avec Nix
 nix --extra-experimental-features 'nix-command flakes' develop
 ```
@@ -133,15 +134,57 @@ cd build && ./BobbyGame                 # webcam 0 (même repli 640x360 que Cour
 
 | Niveau | Contenu |
 |---|---|
-| 1 | Larry, Bobby, et un mur toutes les 10 s (plus un mur « réflexe » quand Bobby fonce sur lui) |
-| 2 | + murs **trampoline** (bleus) : renvoient Bobby plus vite, difficile à contrôler |
-| 3 | + murs **à pics** (gris) : mort au contact, et **Evil Larry** (rouge, cornes) qui poursuit Bobby pour sa REVANCHE |
+| 1 | Larry, Bobby, un mur toutes les 10 s (plus un mur « réflexe » quand Bobby fonce sur lui) et une **barricade** sur le chemin de Bobby |
+| 2 | + murs **trampoline** (bleus) : renvoient Bobby plus vite, difficile à contrôler ; 2 barricades |
+| 3 | + murs **à pics** (gris) : mort au contact, et Larry lance des **boules de feu** là où Bobby va passer |
 
-Une **enceinte** (murs bas couleur carton) borde la feuille : Bobby rebondit dessus au lieu de tomber dans le vide.
+Une **enceinte** (murs bas couleur carton) borde la feuille : Bobby rebondit dessus au lieu de tomber dans le vide. Bobby, Larry et les murs sont petits par rapport à la feuille (Bobby : 16 mm de diamètre) : il y a de la place pour manœuvrer, et pour que Larry barre le chemin.
 
-**Perdu si** Bobby touche un mur à pics, se fait attraper par Evil Larry, ou si Larry a construit **6 murs** : il est alors enfermé et intouchable.
+**Perdu si** Bobby touche un mur à pics, prend une boule de feu, ou si Larry a construit **6 murs** : il est alors enfermé et intouchable.
 
-Touches : `q` quitter, `Espace` recommencer le niveau, `1`/`2`/`3` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `r` relancer la détection, `s` capture d'écran.
+### L'IA de Larry (`game/larry_ai`)
+
+Larry ne se contente plus de construire face à Bobby : il observe, prévoit et s'adapte.
+
+| Idée | Comment |
+|---|---|
+| **Anticipation** | À chaque image, Larry fait tourner le moteur physique en avance (0,8 s, avec l'inclinaison actuelle) pour prévoir la trajectoire de Bobby. Il construit du côté par où Bobby **va** arriver, et réagit dès qu'il prévoit l'impact (pas seulement quand Bobby est déjà proche). |
+| **Planification (A\*)** | Plus court chemin de Bobby jusqu'à lui sur une grille de 5 mm (murs élargis du rayon de Bobby). Larry pose ses **barricades** en travers de ce chemin, à l'endroit qui le rallonge le plus, et vérifie avec un second A\* qu'il reste toujours un passage : il ne peut pas enfermer Bobby. La plus vieille barricade s'écroule quand il en pose une de trop. |
+| **Tir anticipé** | Une boule de feu va moins vite que Bobby lancé : Larry vise le premier point de la trajectoire prévue que la boule peut atteindre **en même temps** que Bobby. Seule parade : changer de direction après le tir. Les barricades et l'enceinte éteignent les boules de feu. |
+| **Choix du matériau** | Bobby fonce sur lui : plus de chances d'un mur **à pics** (il va s'empaler). Bobby loin ou lent : plutôt un **trampoline** (pour l'éjecter). Les chances du niveau restent la base. |
+| **Mémoire** | Larry retient par où le joueur attaque (12 directions, oubli progressif en ~1 min 30). Quand Bobby hésite, il renforce ces côtés en priorité. |
+| **Difficulté adaptative** | Larry estime le niveau du joueur (-1 à +1) : une victoire rapide le fait monter, une défaite le fait baisser. Contre un bon joueur, il construit et tire plus vite, prévoit plus loin, pose plus de barricades et vise sans erreur ; contre un joueur en difficulté, il se calme. Le bandeau affiche « Larry indulgent / normal / sérieux ». |
+
+Touche `a` : voir ce que pense Larry (trajectoire prévue en orange, chemin A\* en bleu, point visé en croix rouge).
+
+**Menu pause** : `Échap`, `p` ou un clic dans la fenêtre l'ouvrent et figent la partie. On y choisit *Reprendre*, *Recommencer le niveau*, *Niveau 1/2/3* ou *Quitter*, aux flèches + `Entrée` ou à la souris. Il s'ouvre aussi tout seul après une défaite, avec *Recommencer le niveau* présélectionné.
+
+Touches : `q` quitter, `Espace` recommencer le niveau, `1`/`2`/`3` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `a` ce que pense Larry, `r` relancer la détection, `m` couper/remettre le son, `s` capture d'écran.
+
+**Son.** Au début de chaque nouveau niveau (pas quand on recommence le même), Bobby puis Larry se lancent une réplique. Il y en a aussi une quand Bobby écrase Larry, quand Larry a raison de Bobby, et pour la victoire. Les répliques passent l'une après l'autre, jamais en même temps. Chaque choc a son bruit, selon le matériau et plus fort si Bobby arrive vite :
+
+| Événement | Bruit (`assets/sounds/`) |
+|---|---|
+| mur de Larry normal | choc sourd de brique (`wall_normal.wav`) |
+| enceinte | « pof » mat (`wall_border.wav`) |
+| trampoline | « boing » (`wall_bouncy.wav`) |
+| mur à pics | choc métallique (`wall_spiked.wav`) |
+| Bobby rebondit sur Larry | couinement (`larry_bump.wav`) |
+| Larry écrasé | « splatch » (`larry_crushed.wav`) |
+| Larry pose un mur | « tok tok » (`wall_built.wav`) |
+| Larry lance une boule de feu | « fwoosh » (`fireball.wav`) |
+| boule de feu éteinte par un mur | « pschhh » (`fireball_out.wav`) |
+
+Les bruitages sont **synthétisés par le code** (`src/audio/synth.cpp`) : il suffit de déposer un `.wav` du même nom pour en changer un. Les répliques sont nos enregistrements (WAV, n'importe quelle fréquence, mono ou stéréo ; les blancs autour sont retirés et le volume égalisé au chargement) :
+
+| Fichier | Quand |
+|---|---|
+| `voice_level1_bobby.wav` puis `voice_level1_larry.wav` (idem `level2`, `level3`) | début du niveau |
+| `voice_crushed.wav` | Bobby écrase Larry |
+| `voice_lost.wav` | défaite |
+| `voice_victory.wav` | fin du niveau 3 |
+
+Une réplique d'une seule voix peut aussi s'appeler `voice_<nom>.wav` (elle passe alors avant le dialogue). `tools/make_voices.ps1` crée avec la voix française de Windows celles qui manquent, sans jamais écraser un enregistrement. Le son passe par SDL2 (`sudo apt install libsdl2-dev`, sinon le jeu est muet) ; sous WSL2, WSLg l'envoie aux haut-parleurs de Windows. `./BobbyGame --sound-test` joue tous les sons à la suite, `--mute` lance le jeu sans le son.
 
 **Comment ça marche** (`include/game/`, `src/game/`) :
 - **Repère** : celui de la feuille, en mm (origine au centre, Z vers la caméra). Larry est à l'origine. Tout est modélisé en 3D puis projeté avec la pose de la feuille (`projectPoints`), comme le cube : les objets restent posés sur la feuille.
@@ -149,7 +192,34 @@ Touches : `q` quitter, `Espace` recommencer le niveau, `1`/`2`/`3` choisir le ni
 - **Physique** (`physics.cpp`) : pas fixe de 1/240 s, découplé des images de la caméra. Euler semi-implicite, frottement, collisions cercle / segment épais avec un coefficient de restitution qui dépend du type de mur (0,35 normal, 0,5 enceinte, 1,5 + une impulsion pour le trampoline). La vitesse est volontairement faible pour qu'on garde le contrôle en tenant la feuille à la main : gravité de 1000 mm/s² pour 90°, frottement 1,2/s, plafond 420 mm/s. À 20° d'inclinaison, Bobby plafonne vers 280 mm/s. Tout se règle dans `PhysicsParams` (`include/game/game_types.hpp`).
 - **Algorithme de Larry** (`LarryBuilder`) : les murs sont les 6 côtés d'un hexagone autour de Larry. Chaque nouveau mur va sur le côté libre **le plus en face de Bobby**, jamais sur Bobby lui-même. Larry construit à intervalle régulier, et par réflexe quand Bobby fonce sur lui, avec un temps de recharge par niveau.
 - **Rendu** (`GameRenderer`) : tri du plus loin au plus proche (algorithme du peintre), ombre et taches de sang dessinées à plat sur la feuille. Bobby est un sprite : `assets/bobby.png` (avec transparence) s'il existe, sinon une boule rouge générée par le code (ombrage, reflet, tête de méchant).
-- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 22 règles : inclinaison, rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, Evil Larry, pause quand la feuille est perdue.
+- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 77 règles : inclinaison (dont l'orientation du casque), rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, boules de feu, l'IA de Larry (A*, prévision, tir anticipé, anticipation, mémoire, barricades, matériau, adaptation), pause quand la feuille est perdue, le menu pause (clavier, souris), et le son (événements de la partie, un bruit par matériau, volume selon la vitesse, répliques, lecture/écriture .wav). `Game` ne joue aucun son lui-même : il publie des événements (`takeEvents()`), que `GameSounds` traduit en sons.
+
+### Jouer avec le casque Meta Quest
+
+La caméra du casque filme la feuille, et le casque affiche le jeu en direct dans son navigateur. Tout passe par le câble USB-C, sans Wi-Fi.
+
+1. Une seule fois : activer le **mode développeur** du casque (appli Meta Horizon sur le téléphone), puis installer `adb` sous Windows (`winget install Genymobile.scrcpy`).
+2. Brancher le casque, accepter « Autoriser le débogage USB » dans le casque, puis ouvrir l'appli **DroidCam** dans le casque.
+3. Sous Windows : `powershell -ExecutionPolicy Bypass -File tools\quest.ps1`
+
+Ce que fait le script :
+- `adb forward tcp:4747` rend la caméra (DroidCam) visible par le PC, sur `127.0.0.1` uniquement.
+- `adb reverse tcp:8090` permet au casque de joindre le jeu à l'adresse `http://localhost:8090`.
+- Il ouvre cette page dans le navigateur du casque, puis lance `BobbyGame droidcam --serve 8090`.
+
+Sous WSL2, Linux ne voit pas le localhost de Windows. Le jeu lit donc le flux avec le `curl.exe` de Windows (source `droidcam`, ou `cmd:<commande>` pour n'importe quel flux MJPEG sur la sortie d'une commande). `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`.
+
+Dans le casque, le bouton **« Jouer dans le casque »** ouvre une session WebXR immersive. L'image (caméra du casque + jeu) est collée au regard : on baisse la tête vers la feuille et on la voit avec le jeu par-dessus. Le stick droit règle la taille de l'image, le stick gauche sa hauteur. Le son est joué par le casque : la page reçoit les sons à jouer sur `/events`.
+
+**Réglage de la détection sur un enregistrement du casque** : `--record captures/quest.avi` enregistre la caméra, puis `replay_tracker video.avi input_camera.yaml` rejoue la vidéo sans affichage. Il donne la part d'images suivies et perdues, la durée des pertes, le retard et le tremblement du contour, ainsi qu'une estimation de la focale tirée des feuilles vues en perspective. Résultats sur 4 200 images :
+- **Focale** : 432 px estimés pour 442 px utilisés, donc `input_camera.yaml` mis à l'échelle convient.
+- **Pertes** : la feuille n'est perdue que quand elle sort du champ.
+- **Retard du contour** : le lissage réglé pour une caméra fixe faisait traîner le contour jusqu'à 11 px derrière la feuille à chaque mouvement de tête. Avec une caméra sur la tête (`droidcam`, `--head`), le lissage plus réactif ramène ce retard à 2,5 px.
+
+Limites :
+- Le jeu est vu à travers la caméra du casque (640x480, avec un peu de retard), et non en vraie réalité mixte. Pour cela, il faudrait une appli Unity.
+- Une feuille qui sort en partie du champ n'est plus suivie : la caméra du casque est étroite, il faut garder la feuille entière dans la vue.
+- Dans le casque, la page WebXR envoie l'orientation de la tête au jeu (`/pose`) : la pose de la feuille est ramenée dans le repère de la pièce, donc bouger la tête ne fait plus rouler Bobby, seule la feuille qui penche compte. On suppose la caméra alignée sur le regard ; le retard de la caméra sur la tête se règle avec `--head-delay MS` (150 ms par défaut). Hors immersif (pas d'orientation reçue), l'inclinaison reste relative à la caméra.
 
 ## Limites connues et prochaines étapes
 

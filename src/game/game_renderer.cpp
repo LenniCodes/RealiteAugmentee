@@ -156,7 +156,7 @@ void addWall(std::vector<Item>& items, const Projector& pj, const Wall& w, const
       double t = (i + 0.5) / nSpikes;
       Vec2 m = w.a + t * ab;
       Vec2 u = ab / cv::norm(ab) * (cv::norm(ab) / nSpikes * 0.45);
-      std::vector<P3> s = {{m[0] - u[0], m[1] - u[1], h}, {m[0] + u[0], m[1] + u[1], h}, {m[0], m[1], h + 9.0}};
+      std::vector<P3> s = {{m[0] - u[0], m[1] - u[1], h}, {m[0] + u[0], m[1] + u[1], h}, {m[0], m[1], h + 5.5}};
       std::vector<cv::Point2f> ps = pj.project(s);
       double d = pj.depth(s[2]);
       items.push_back({d, [ps](cv::Mat& img) {
@@ -170,12 +170,11 @@ void addWall(std::vector<Item>& items, const Projector& pj, const Wall& w, const
 
 // ------------------------------------------------------------------ personnages
 
-/// Larry (ou Evil Larry) : bonhomme en bâtons debout sur la feuille, qui penche avec l'inclinaison.
-void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean, double time, double buildAnim,
-              bool evil) {
-  const double bob = 0.8 * std::sin(time * (evil ? 9.0 : 3.0));
+/// Larry : bonhomme en bâtons debout sur la feuille, qui penche avec l'inclinaison.
+void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean, double time, double buildAnim) {
+  const double bob = 0.8 * std::sin(time * 3.0);
   const double k = 0.5;      // penchement : déplacement horizontal proportionnel à la hauteur
-  const double size = 1.3;   // échelle du personnage (dimensions ci-dessous pour size = 1)
+  const double size = 0.75;  // échelle du personnage (dimensions ci-dessous pour size = 1)
   auto pt = [&](double x, double y, double z) {
     x *= size;
     y *= size;
@@ -196,8 +195,7 @@ void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean,
   const double s = pj.pxPerMm(j[6]) * size;
   const int th = std::max(2, int(std::round(1.6 * s)));
   const int headR = std::max(4, int(std::round(5.5 * s)));
-  const cv::Scalar body = evil ? cv::Scalar(30, 30, 170) : cv::Scalar(30, 30, 30);
-  const cv::Scalar skin = evil ? cv::Scalar(60, 60, 200) : cv::Scalar(150, 190, 235);
+  const cv::Scalar body(30, 30, 30), skin(150, 190, 235);
 
   items.push_back({pj.depth(j[2]), [=](cv::Mat& img) {
                      cv::line(img, p[0], p[2], body, th, cv::LINE_AA);
@@ -214,17 +212,10 @@ void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean,
                      cv::circle(img, p[6], headR, body, std::max(1, th / 2), cv::LINE_AA);
                      // Yeux
                      cv::Point2f e(float(headR * 0.35), float(-headR * 0.1));
-                     cv::Scalar eye = evil ? cv::Scalar(0, 255, 255) : cv::Scalar(20, 20, 20);
+                     const cv::Scalar eye(20, 20, 20);
                      cv::circle(img, p[6] - cv::Point2f(e.x, -e.y), std::max(1, headR / 5), eye, cv::FILLED);
                      cv::circle(img, p[6] + e, std::max(1, headR / 5), eye, cv::FILLED);
-                     if (evil) {  // cornes
-                       for (int sgn : {-1, 1}) {
-                         cv::Point2f b = p[6] + cv::Point2f(float(sgn * headR * 0.6), float(-headR * 0.7));
-                         std::vector<cv::Point2f> horn = {b, b + cv::Point2f(float(sgn * headR * 0.5), float(-headR * 0.9)),
-                                                          b + cv::Point2f(float(-sgn * headR * 0.3), 0)};
-                         cv::fillConvexPoly(img, toInt(horn), cv::Scalar(20, 20, 120), cv::LINE_AA);
-                       }
-                     } else {  // casque de chantier
+                     {  // casque de chantier
                        cv::ellipse(img, p[6] - cv::Point2f(0, float(headR * 0.25)), cv::Size(headR + 2, headR), 0, 180,
                                    360, cv::Scalar(0, 210, 255), cv::FILLED, cv::LINE_AA);
                        cv::line(img, p[6] + cv::Point2f(float(-headR - 4), float(-headR * 0.25)),
@@ -232,6 +223,46 @@ void addLarry(std::vector<Item>& items, const Projector& pj, Vec2 at, Vec2 lean,
                                 std::max(2, th), cv::LINE_AA);
                      }
                    }});
+}
+
+/// Boule de feu : traînée de flammes derrière elle, cœur jaune, halo orange qui palpite.
+void addFireball(std::vector<Item>& items, const Projector& pj, const Fireball& f, double time) {
+  const double flight = 6.0;  // hauteur de vol (mm) : Larry la lance par-dessus ses murs
+  const Vec2 back = f.vel / std::max(1e-9, cv::norm(f.vel));
+  for (int i = 3; i >= 0; --i) {
+    const Vec2 at = f.pos - back * (i * f.radius * 1.3);
+    const P3 c(at[0], at[1], flight);
+    const cv::Point2f pc = pj.project(c);
+    const double pulse = 1.0 + 0.15 * std::sin(time * 25.0 + i);
+    const double r = f.radius * (1.0 - 0.18 * i) * pulse * pj.pxPerMm(c);
+    const bool core = i == 0;
+    items.push_back({pj.depth(c) - 0.01 * (4 - i), [pc, r, core, i](cv::Mat& img) {
+                       const cv::Scalar outer = core ? cv::Scalar(0, 120, 255) : cv::Scalar(0, 70 + 30 * i, 230);
+                       cv::circle(img, pc, std::max(2, int(r * 1.35)), outer, cv::FILLED, cv::LINE_AA);
+                       if (core) {
+                         cv::circle(img, pc, std::max(1, int(r * 0.9)), cv::Scalar(0, 210, 255), cv::FILLED, cv::LINE_AA);
+                         cv::circle(img, pc, std::max(1, int(r * 0.45)), cv::Scalar(200, 255, 255), cv::FILLED, cv::LINE_AA);
+                       }
+                     }});
+  }
+}
+
+/// Ce que Larry pense : trajectoire prévue de Bobby (orange), plus court chemin A* (bleu),
+/// point visé par la dernière boule de feu (croix rouge).
+void drawThoughts(cv::Mat& img, const Projector& pj, const Game& game) {
+  const LarryThoughts& th = game.larryThoughts();
+  auto onSheet = [&](const std::vector<Vec2>& v) {
+    std::vector<P3> p;
+    for (const Vec2& q : v) p.emplace_back(q[0], q[1], 0.5);
+    return toInt(pj.project(p));
+  };
+  if (th.path.size() > 1) cv::polylines(img, onSheet(th.path), false, cv::Scalar(255, 200, 0), 2, cv::LINE_AA);
+  const std::vector<cv::Point> pred = onSheet(th.predicted);
+  for (size_t i = 0; i < pred.size(); i += 2) cv::circle(img, pred[i], 2, cv::Scalar(0, 140, 255), cv::FILLED);
+  if (th.haveAim) {
+    const cv::Point a = onSheet({th.aim})[0];
+    cv::drawMarker(img, a, cv::Scalar(30, 30, 255), cv::MARKER_TILTED_CROSS, 14, 2, cv::LINE_AA);
+  }
 }
 
 /// Bobby : ombre sur la feuille + sprite à la position projetée du centre de la boule.
@@ -272,19 +303,21 @@ void GameRenderer::drawScene(cv::Mat& img, const CameraParams& cam, const cv::Ma
   fillBlend(img, pj.project(discOnSheet(ball.pos + Vec2(2, 2), ball.radius * 0.9)), {0, 0, 0}, 0.4);
   const Vec2 larryPos(0, 0);
   if (game.phase() != GamePhase::LarryCrushed && game.phase() != GamePhase::Victory)
-    fillBlend(img, pj.project(discOnSheet(larryPos, 7.0)), {0, 0, 0}, 0.3);
+    fillBlend(img, pj.project(discOnSheet(larryPos, 4.0)), {0, 0, 0}, 0.3);
 
   std::vector<Item> items;
   for (const Wall& w : game.borders()) addWall(items, pj, w, game.physics());
   for (const Wall& w : game.walls()) addWall(items, pj, w, game.physics());
   if (game.phase() != GamePhase::LarryCrushed && game.phase() != GamePhase::Victory)
-    addLarry(items, pj, larryPos, game.larryLean(), time, game.buildAnim(), false);
-  if (game.evilActive()) addLarry(items, pj, game.evilPos(), game.larryLean(), time, 0.0, true);
+    addLarry(items, pj, larryPos, game.larryLean(), time, game.buildAnim());
+  for (const Wall& w : game.barricades()) addWall(items, pj, w, game.physics());
+  for (const Fireball& f : game.fireballs()) addFireball(items, pj, f, time);
   if (game.phase() != GamePhase::Lost || game.lostReason().find("tombe") == std::string::npos)
     addBobby(items, pj, ball, bobby_);
 
   std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth > b.depth; });
   for (const Item& it : items) it.draw(img);
+  if (showThoughts_ && game.phase() == GamePhase::Playing) drawThoughts(img, pj, game);
 }
 
 void GameRenderer::drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 accel) const {
@@ -293,9 +326,13 @@ void GameRenderer::drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 a
   cv::Mat dark(bar.size(), bar.type(), cv::Scalar(0, 0, 0));
   cv::addWeighted(dark, 0.55, bar, 0.45, 0, bar);
   const LevelConfig& c = game.config();
-  std::string info = cv::format("BOBBY THE EVIL BALL  |  Niveau %d/%d  |  Murs %d/%d", c.number, kLevelCount,
-                                int(game.walls().size()), LarryBuilder::kSlots);
-  if (game.phase() == GamePhase::Playing) info += cv::format("  |  prochain mur %.0f s", std::max(0.0, game.nextWallIn()));
+  std::string info = cv::format("Niveau %d/%d | Murs %d/%d", c.number, kLevelCount, int(game.walls().size()),
+                                LarryBuilder::kSlots);
+  if (game.phase() == GamePhase::Playing) info += cv::format(" | mur dans %.0f s", std::max(0.0, game.nextWallIn()));
+  // Larry s'adapte : niveau du joueur qu'il a estimé (-1 débutant .. +1 très fort).
+  info += cv::format(" | Larry %s", game.playerSkill() > 0.25    ? "serieux"
+                                    : game.playerSkill() < -0.25 ? "indulgent"
+                                                                 : "normal");
   cv::putText(img, info, {8, 23}, cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
 
   const int mid = img.rows / 2;
@@ -305,7 +342,7 @@ void GameRenderer::drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 a
       centeredText(img, cv::format("NIVEAU %d", c.number), mid - int(40 * big), 1.3 * big, {0, 220, 255}, 2);
       std::string hint = c.number == 1 ? "Ecrase Larry avant qu'il ne s'enferme !"
                          : c.number == 2 ? "Attention aux murs trampoline"
-                                         : "Murs a pics et Evil Larry veut sa REVANCHE";
+                                         : "Murs a pics et boules de feu : ne reste pas immobile !";
       centeredText(img, hint, mid, 0.6 * big, {255, 255, 255}, 1);
       if (!havePose) {
         centeredText(img, "Montre la feuille a la camera", mid + int(40 * big), 0.7 * big, {0, 200, 255}, 1);

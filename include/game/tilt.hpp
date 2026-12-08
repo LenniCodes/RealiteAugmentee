@@ -23,4 +23,14 @@ class TiltGravity {
   bool calibrated_ = false;
 };
 
+/// Caméra portée sur la tête : passage du repère caméra (OpenCV : X droite, Y bas, Z devant) au
+/// repère de la pièce, à partir de l'orientation de la tête (quaternion WebXR x, y, z, w ; repère
+/// de la tête : X droite, Y haut, Z derrière). On suppose la caméra alignée sur le regard.
+cv::Matx33d worldFromHeadCamera(const cv::Vec4d& q);
+
+/// Pose de la feuille ramenée dans le repère de la pièce : rvec' = Rodrigues(worldFromCam · R).
+/// Donnée à TiltGravity à la place de la pose caméra, elle rend l'inclinaison indépendante des
+/// mouvements de la tête : seule la feuille qui penche fait rouler Bobby.
+cv::Mat sheetPoseInWorld(const cv::Mat& rvec, const cv::Matx33d& worldFromCam);
+
 #endif

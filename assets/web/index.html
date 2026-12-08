@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bobby the evil ball</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 16px system-ui, sans-serif; overflow: hidden; }
+  canvas#flat { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #ui { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+  button { font: 600 28px system-ui, sans-serif; padding: 22px 44px; border-radius: 16px; border: 0;
+           background: #c62828; color: #fff; cursor: pointer; }
+  button:disabled { background: #555; }
+  #status { color: #aaa; font-size: 15px; text-align: center; max-width: 90%; }
+</style>
+</head>
+<body>
+<canvas id="flat"></canvas>
+<div id="ui">
+  <button id="go" disabled>Chargement...</button>
+  <div id="status"></div>
+</div>
+<script>
+'use strict';
+// Bobby the evil ball, côté casque :
+//  - /stream : image du jeu (caméra du casque + jeu), affichée collée au regard en WebXR immersif :
+//    on baisse la tête et on voit la feuille à travers la caméra, comme une vision augmentée ;
+//  - /events + /sound/<id>.wav : les sons du jeu, joués par les haut-parleurs du casque.
+// Réglages (manettes) : stick droit haut/bas = taille de l'image, stick gauche haut/bas = hauteur.
+
+const $ = (id) => document.getElementById(id);
+const status = (t) => { $('status').textContent = t; };
+
+// ---------- Image du jeu : flux MJPEG lu à la main, on garde la dernière image ----------
+let frame = null, frameId = 0, decoding = false, pendingJpeg = null;
+
+function decodeLatest() {
+  if (decoding || !pendingJpeg) return;
+  const jpeg = pendingJpeg;
+  pendingJpeg = null;
+  decoding = true;
+  createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }))
+    .then((bmp) => { if (frame) frame.close(); frame = bmp; frameId++; drawFlat(); })
+    .catch(() => {})
+    .finally(() => { decoding = false; decodeLatest(); });
+}
+
+async function videoLoop() {
+  for (;;) {
+    try {
+      const res = await fetch('/stream?' + Date.now(), { cache: 'no-store' });
+      const reader = res.body.getReader();
+      let buf = new Uint8Array(0), start = -1, scan = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const merged = new Uint8Array(buf.length + value.length);
+        merged.set(buf); merged.set(value, buf.length);
+        buf = merged;
+        for (let i = Math.max(scan, 1); i < buf.length; i++) {
+          if (buf[i - 1] === 0xFF && buf[i] === 0xD8 && start < 0) start = i - 1;
+          else if (buf[i - 1] === 0xFF && buf[i] === 0xD9 && start >= 0) {
+            pendingJpeg = buf.slice(start, i + 1);
+            buf = buf.slice(i + 1); i = 0; start = -1;
+          }
+        }
+        scan = buf.length;
+        if (start < 0 && buf.length > 1) { buf = buf.slice(buf.length - 1); scan = 1; }
+        else if (start > 0) { buf = buf.slice(start); scan = buf.length; start = 0; }
+        decodeLatest();
+      }
+    } catch (e) { /* jeu relancé : on réessaie */ }
+    status('En attente du jeu...');
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+// Hors casque immersif : image plein écran.
+const flat = $('flat'), flatCtx = flat.getContext('2d');
+function drawFlat() {
+  if (!frame || xrSession) return;
+  const w = flat.width = flat.clientWidth * devicePixelRatio, h = flat.height = flat.clientHeight * devicePixelRatio;
+  const s = Math.min(w / frame.width, h / frame.height);
+  flatCtx.fillStyle = '#000'; flatCtx.fillRect(0, 0, w, h);
+  flatCtx.drawImage(frame, (w - frame.width * s) / 2, (h - frame.height * s) / 2, frame.width * s, frame.height * s);
+}
+
+// ---------- Son : les sons du jeu, joués ici ----------
+let audio = null;
+const buffers = new Map(), playing = new Set();
+
+async function loadSounds() {
+  try {
+    const ids = await (await fetch('/sounds.json', { cache: 'no-store' })).json();
+    await Promise.all(ids.map(async (id) => {
+      const data = await (await fetch('/sound/' + id + '.wav')).arrayBuffer();
+      buffers.set(id, await audio.decodeAudioData(data));
+    }));
+  } catch (e) { /* pas de son : le jeu est peut-être lancé avec --mute */ }
+}
+
+async function playSound(id, gain) {
+  if (!audio) return;
+  if (!buffers.has(id)) {  // son apparu après l'ouverture de la page
+    try {
+      const data = await (await fetch('/sound/' + id + '.wav')).arrayBuffer();
+      buffers.set(id, await audio.decodeAudioData(data));
+    } catch (e) { return; }
+  }
+  const src = audio.createBufferSource(), g = audio.createGain();
+  src.buffer = buffers.get(id);
+  g.gain.value = gain;
+  src.connect(g).connect(audio.destination);
+  src.onended = () => playing.delete(src);
+  playing.add(src);
+  src.start();
+}
+
+function listenEvents() {
+  const es = new EventSource('/events');
+  es.onmessage = (m) => {
+    const p = m.data.split(' ');
+    if (p[0] === 'play') playSound(Number(p[1]), Number(p[2]));
+    else if (p[0] === 'stop') { for (const s of playing) { try { s.stop(); } catch (e) {} } playing.clear(); }
+  };
+}
+
+// ---------- WebXR : un écran collé au regard ----------
+let xrSession = null, gl = null, prog = null, tex = null, texFrame = -1, vao = null;
+const settings = { hfov: 80, offsetY: 0 };  // champ horizontal de l'image (degrés), décalage vertical (m à 1 m)
+try { Object.assign(settings, JSON.parse(localStorage.getItem('bobby-xr') || '{}')); } catch (e) {}
+const saveSettings = () => { try { localStorage.setItem('bobby-xr', JSON.stringify(settings)); } catch (e) {} };
+
+const VS = `#version 300 es
+in vec2 p; uniform mat4 proj; uniform vec4 rect; out vec2 uv;
+void main() {
+  uv = vec2(p.x, 1.0 - p.y);
+  gl_Position = proj * vec4(rect.x + p.x * rect.z, rect.y + p.y * rect.w, -1.0, 1.0);
+}`;
+const FS = `#version 300 es
+precision mediump float; in vec2 uv; uniform sampler2D img; out vec4 c;
+void main() { c = texture(img, uv); }`;
+
+function initGL() {
+  const canvas = document.createElement('canvas');
+  gl = canvas.getContext('webgl2', { xrCompatible: true, alpha: false, antialias: false });
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vb = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+function readSticks(session, dt) {
+  for (const src of session.inputSources) {
+    const ax = src.gamepad && src.gamepad.axes;
+    if (!ax || ax.length < 4) continue;
+    const y = Math.abs(ax[3]) > 0.2 ? ax[3] : 0;
+    if (!y) continue;
+    if (src.handedness === 'right') settings.hfov = Math.min(150, Math.max(30, settings.hfov + y * 25 * dt));
+    else settings.offsetY = Math.min(0.8, Math.max(-0.8, settings.offsetY - y * 0.3 * dt));
+    saveSettings();
+  }
+}
+
+// Orientation de la tête envoyée au jeu (~30 fois/s) : la caméra est sur la tête, donc sans elle
+// le jeu prendrait un mouvement de tête pour une inclinaison de la feuille. Le repère 'local' a
+// son axe Y vertical : c'est la vraie gravité.
+let poseInFlight = false, lastPoseSent = 0;
+function sendHeadPose(t, pose) {
+  if (poseInFlight || t - lastPoseSent < 33) return;
+  const o = pose.transform.orientation;
+  lastPoseSent = t;
+  poseInFlight = true;
+  fetch(`/pose?q=${o.x.toFixed(5)},${o.y.toFixed(5)},${o.z.toFixed(5)},${o.w.toFixed(5)}`, { cache: 'no-store' })
+    .catch(() => {})
+    .finally(() => { poseInFlight = false; });
+}
+
+let lastT = 0;
+function onXRFrame(t, xrFrame) {
+  const session = xrFrame.session;
+  session.requestAnimationFrame(onXRFrame);
+  const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
+  lastT = t;
+  readSticks(session, dt);
+  const pose = xrFrame.getViewerPose(xrSession.refSpace);
+  if (pose) sendHeadPose(t, pose);
+  const layer = session.renderState.baseLayer;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  if (!pose || !frame) return;
+  if (texFrame !== frameId) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    texFrame = frameId;
+  }
+  // Écran à 1 m devant les yeux, qui suit la tête (on ignore la position de la tête).
+  const w = 2 * Math.tan(settings.hfov * Math.PI / 360), h = w * frame.height / frame.width;
+  gl.useProgram(prog);
+  gl.bindVertexArray(vao);
+  gl.uniform4f(gl.getUniformLocation(prog, 'rect'), -w / 2, -h / 2 + settings.offsetY, w, h);
+  for (const view of pose.views) {
+    const vp = layer.getViewport(view);
+    gl.viewport(vp.x, vp.y, vp.width, vp.height);
+    gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'proj'), false, view.projectionMatrix);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+}
+
+async function enterXR() {
+  if (!audio) {
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    loadSounds();
+    listenEvents();
+  }
+  await audio.resume();
+  if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))) {
+    status('WebXR indisponible : affichage plein écran.');
+    document.documentElement.requestFullscreen?.();
+    $('ui').style.display = 'none';
+    return;
+  }
+  if (!gl) initGL();
+  const session = await navigator.xr.requestSession('immersive-vr');
+  xrSession = session;
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  // 'local' : repère fixe dans la pièce, Y vertical (l'écran reste collé au regard : on ignore la
+  // position de la tête au rendu). Repli sur 'viewer' (sans orientation de la tête) sinon.
+  session.refSpace = await session.requestReferenceSpace('local').catch(() => session.requestReferenceSpace('viewer'));
+  xrSession.refSpace = session.refSpace;
+  session.addEventListener('end', () => { xrSession = null; $('ui').style.display = 'flex'; drawFlat(); });
+  $('ui').style.display = 'none';
+  session.requestAnimationFrame(onXRFrame);
+}
+
+$('go').addEventListener('click', () => enterXR().catch((e) => status('Erreur : ' + e.message)));
+// Débogage à distance (chrome://inspect ou adb + DevTools) : état de la page.
+window.bobby = {
+  enterXR,
+  state: () => ({ xr: !!xrSession, frames: frameId, texFrame, sounds: buffers.size,
+                  audio: audio && audio.state, settings, glError: gl && gl.getError() }),
+  exitXR: () => xrSession && xrSession.end(),
+};
+addEventListener('error', (e) => status('Erreur : ' + e.message));
+addEventListener('resize', drawFlat);
+(async () => {
+  const xr = navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false);
+  $('go').disabled = false;
+  $('go').textContent = xr ? 'Jouer dans le casque' : 'Jouer (plein écran)';
+  status(xr ? 'Image collée au regard + son du jeu. Sticks : taille (droit) et hauteur (gauche) de l\'image.' : '');
+})();
+videoLoop();
+</script>
+</body>
+</html>

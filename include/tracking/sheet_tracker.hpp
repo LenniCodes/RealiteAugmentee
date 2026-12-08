@@ -20,6 +20,7 @@ class SheetTracker {
   const cv::Mat& rvec() const { return rvec_; }
   const cv::Mat& tvec() const { return tvec_; }
   const Quad& smoothCorners() const { return smooth_; }
+  const Quad& rawCorners() const { return raw_; }  ///< coins détectés avant lissage
   double reprojErr() const { return reprojErr_; }
   const cv::Rect& searchRoi() const { return detector_.searchRoi(); }
   const cv::Mat& debugMask() const { return detector_.debugMask(); }

@@ -258,7 +258,8 @@ int main(int argc, char* argv[]) {
       game.update(dt, accel, havePose);
       std::vector<GameEvent> events = game.takeEvents();
       for (const GameEvent& e : events)
-        if (e.kind == GameEvent::Kind::Lost) {
+        // Dans le casque, pas de clavier pour fermer le menu : le niveau recommence tout seul.
+        if (e.kind == GameEvent::Kind::Lost && !server) {
           menu.open(true);
           menuTitle = "PERDU : " + game.lostReason();
         }
@@ -278,6 +279,14 @@ int main(int argc, char* argv[]) {
     if (server) server->publish(view);
 
     const int keyEx = cv::waitKeyEx(delay);
+    // Commandes du casque (gestes envoyés par la page) : recommencer au niveau 1.
+    if (server)
+      for (const std::string& c : server->takeCommands())
+        if (c == "restart") {
+          menu.close();
+          game.startLevel(1);
+          std::cout << "Casque : on recommence au niveau 1\n";
+        }
     PauseMenu::Action action = mouse.take();
     if (menu.isOpen()) {
       if (action == PauseMenu::Action::None) action = menu.onKey(keyEx);

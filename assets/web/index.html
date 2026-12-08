@@ -18,6 +18,7 @@
 <canvas id="flat"></canvas>
 <div id="ui">
   <button id="go" disabled>Chargement...</button>
+  <button id="restart" style="background:#444">Recommencer au niveau 1</button>
   <div id="status"></div>
 </div>
 <script>
@@ -26,7 +27,8 @@
 //  - /stream : image du jeu (caméra du casque + jeu), affichée collée au regard en WebXR immersif :
 //    on baisse la tête et on voit la feuille à travers la caméra, comme une vision augmentée ;
 //  - /events + /sound/<id>.wav : les sons du jeu, joués par les haut-parleurs du casque.
-// Réglages (manettes) : stick droit haut/bas = taille de l'image, stick gauche haut/bas = hauteur.
+// Réglages (manettes, en tenant la gâchette latérale) : stick droit haut/bas = taille de l'image,
+// stick gauche haut/bas = hauteur.
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => { $('status').textContent = t; };
@@ -129,6 +131,7 @@ function listenEvents() {
 let xrSession = null, gl = null, prog = null, tex = null, texFrame = -1, vao = null;
 const settings = { hfov: 80, offsetY: 0 };  // champ horizontal de l'image (degrés), décalage vertical (m à 1 m)
 try { Object.assign(settings, JSON.parse(localStorage.getItem('bobby-xr') || '{}')); } catch (e) {}
+if (!(settings.hfov >= 50)) settings.hfov = 80;  // ancienne taille rétrécie par erreur
 const saveSettings = () => { try { localStorage.setItem('bobby-xr', JSON.stringify(settings)); } catch (e) {} };
 
 const VS = `#version 300 es
@@ -169,9 +172,13 @@ function readSticks(session, dt) {
   for (const src of session.inputSources) {
     const ax = src.gamepad && src.gamepad.axes;
     if (!ax || ax.length < 4) continue;
+    // Réglage seulement en tenant la gâchette latérale (grip) : sinon un pouce posé sur le stick
+    // (ou un stick qui dérive) rétrécit l'image sans qu'on s'en rende compte.
+    const grip = src.gamepad.buttons[1];
+    if (!grip || !grip.pressed) continue;
     const y = Math.abs(ax[3]) > 0.2 ? ax[3] : 0;
     if (!y) continue;
-    if (src.handedness === 'right') settings.hfov = Math.min(150, Math.max(30, settings.hfov + y * 25 * dt));
+    if (src.handedness === 'right') settings.hfov = Math.min(150, Math.max(50, settings.hfov + y * 25 * dt));
     else settings.offsetY = Math.min(0.8, Math.max(-0.8, settings.offsetY - y * 0.3 * dt));
     saveSettings();
   }
@@ -223,6 +230,10 @@ function onXRFrame(t, xrFrame) {
   }
 }
 
+function restartGame() {
+  fetch('/cmd?c=restart', { cache: 'no-store' }).catch(() => {});
+}
+
 async function enterXR() {
   if (!audio) {
     audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -245,17 +256,25 @@ async function enterXR() {
   session.refSpace = await session.requestReferenceSpace('local').catch(() => session.requestReferenceSpace('viewer'));
   xrSession.refSpace = session.refSpace;
   session.addEventListener('end', () => { xrSession = null; $('ui').style.display = 'flex'; drawFlat(); });
+  // Double pincement (mains) ou double gâchette (manettes) en moins de 0,6 s : niveau 1.
+  let lastSelect = 0;
+  session.addEventListener('select', () => {
+    const now = performance.now();
+    if (now - lastSelect < 600) { restartGame(); lastSelect = 0; } else { lastSelect = now; }
+  });
   $('ui').style.display = 'none';
   session.requestAnimationFrame(onXRFrame);
 }
 
 $('go').addEventListener('click', () => enterXR().catch((e) => status('Erreur : ' + e.message)));
+$('restart').addEventListener('click', () => { restartGame(); status('Niveau 1 relancé.'); });
 // Débogage à distance (chrome://inspect ou adb + DevTools) : état de la page.
 window.bobby = {
   enterXR,
   state: () => ({ xr: !!xrSession, frames: frameId, texFrame, sounds: buffers.size,
                   audio: audio && audio.state, settings, glError: gl && gl.getError() }),
   exitXR: () => xrSession && xrSession.end(),
+  restart: restartGame,
 };
 addEventListener('error', (e) => status('Erreur : ' + e.message));
 addEventListener('resize', drawFlat);
@@ -263,7 +282,8 @@ addEventListener('resize', drawFlat);
   const xr = navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false);
   $('go').disabled = false;
   $('go').textContent = xr ? 'Jouer dans le casque' : 'Jouer (plein écran)';
-  status(xr ? 'Image collée au regard + son du jeu. Sticks : taille (droit) et hauteur (gauche) de l\'image.' : '');
+  status(xr ? 'Image collée au regard + son du jeu. Double pincement des doigts (ou double gâchette) : '
+              + 'recommencer au niveau 1. Gâchette latérale + stick : taille (droit) et hauteur (gauche) de l\'image.' : '');
 })();
 videoLoop();
 </script>

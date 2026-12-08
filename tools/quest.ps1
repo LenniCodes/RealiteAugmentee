@@ -26,13 +26,31 @@ Write-Output "Casque : en attente (autoriser le debogage USB dans le casque si d
 & $adb forward tcp:$CamPort tcp:$CamPort | Out-Null
 # Localhost du casque -> jeu (WSL2 relaie le localhost de Windows vers Linux).
 & $adb reverse tcp:$GamePort tcp:$GamePort | Out-Null
-# La page se reconnecte toute seule : on peut l'ouvrir avant que le jeu ne démarre.
-& $adb shell am start -a android.intent.action.VIEW -d "http://localhost:$GamePort" | Out-Null
-Write-Output "Navigateur du casque ouvert sur http://localhost:$GamePort (toucher l'image : plein ecran)"
-
 # Le casque doit être porté : posé, il se met en veille et DroidCam ne filme plus.
-$awake = & $adb shell "dumpsys power | grep -m1 mWakefulness="
-if ($awake -match "Asleep") { Write-Warning "Le casque est en veille : mets-le sur la tete et ouvre DroidCam." }
+# (timeout : sur le Quest, dumpsys peut rester bloqué et figer toute la liaison adb)
+$awake = & $adb shell "timeout 3 dumpsys power 2>/dev/null | grep -m1 mWakefulness="
+if ($awake -match "Asleep") { Write-Warning "Le casque est en veille : mets-le sur la tete." }
+
+# DroidCam arrête son serveur après une mise en veille : on la (re)met au premier plan si besoin.
+$listening = & $adb shell "timeout 3 netstat -lnt 2>/dev/null | grep -c ':$CamPort '"
+if ([int]$listening -lt 1) {
+  Write-Output "DroidCam ne diffuse pas : ouverture de l'appli dans le casque..."
+  & $adb shell "monkey -p com.dev47apps.droidcam -c android.intent.category.LAUNCHER 1" 2>$null | Out-Null
+  Start-Sleep -Seconds 4
+}
+
+# Navigateur fermé puis rouvert : pas de session immersive bloquée ni de vieille copie de la page.
+& $adb shell am force-stop com.oculus.browser | Out-Null
+# La page est ouverte seulement quand le jeu répond (sinon le navigateur affiche une copie en cache).
+$opener = Start-Job -ArgumentList $adb, $GamePort {
+  param($adb, $port)
+  for ($i = 0; $i -lt 60; $i++) {
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$port/sounds.json" | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+  }
+  & $adb shell am start -a android.intent.action.VIEW -d "http://localhost:$port/?t=$([DateTime]::Now.Ticks)" | Out-Null
+}
+Write-Output "Le navigateur du casque s'ouvrira sur http://localhost:$GamePort des que le jeu sera pret"
 
 $record = if ($Record) { "--record $Record" } else { "" }
 wsl -e bash -lc "cd $Build && ./BobbyGame droidcam:$CamPort $Project/input_camera.yaml --assets $Project/assets --serve $GamePort $record"
+Remove-Job $opener -Force -ErrorAction SilentlyContinue

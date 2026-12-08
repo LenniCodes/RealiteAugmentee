@@ -17,6 +17,8 @@
 /// `adb reverse tcp:PORT tcp:PORT` puis http://localhost:PORT) :
 ///   /stream     images du jeu en direct (MJPEG)
 ///   /events     événements en direct (Server-Sent Events), ex. les sons à jouer
+///   /pose       orientation de la tête (page -> jeu)
+///   /cmd        commande de la page (gestes du joueur), ex. /cmd?c=restart
 ///   /<nom>      fichiers déposés avec setFile() ; "/" sert "index.html"
 class MjpegServer {
  public:
@@ -43,6 +45,11 @@ class MjpegServer {
   bool headOrientation(double delay, cv::Vec4d& q) const;
   /// Enregistre une orientation (fait par /pose ; public pour les tests).
   void pushHeadOrientation(const cv::Vec4d& q);
+
+  /// Commandes envoyées par la page (/cmd?c=<mot>, ex. "restart"), depuis le dernier appel.
+  std::vector<std::string> takeCommands();
+  /// Ajoute une commande (fait par /cmd ; public pour les tests). Lettres, chiffres et _ seulement.
+  void pushCommand(const std::string& c);
 
  private:
   struct File {
@@ -72,6 +79,9 @@ class MjpegServer {
 
   mutable std::mutex poseMutex_;
   std::deque<std::pair<double, cv::Vec4d>> poses_;  ///< (instant en s, quaternion), 2 s d'historique
+
+  std::mutex commandsMutex_;
+  std::vector<std::string> commands_;
 
   std::mutex eventsMutex_;
   std::condition_variable eventsCv_;

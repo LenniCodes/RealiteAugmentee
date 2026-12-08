@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -133,6 +134,21 @@ bool MjpegServer::headOrientation(double delay, cv::Vec4d& q) const {
   return true;
 }
 
+void MjpegServer::pushCommand(const std::string& c) {
+  if (c.empty() || c.size() > 32) return;
+  for (char ch : c)
+    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') return;
+  std::lock_guard<std::mutex> lock(commandsMutex_);
+  if (commands_.size() < 16) commands_.push_back(c);
+}
+
+std::vector<std::string> MjpegServer::takeCommands() {
+  std::lock_guard<std::mutex> lock(commandsMutex_);
+  std::vector<std::string> out;
+  out.swap(commands_);
+  return out;
+}
+
 void MjpegServer::acceptLoop() {
   while (running_) {
     int fd = ::accept(listenFd_, nullptr, nullptr);
@@ -156,7 +172,18 @@ void MjpegServer::serve(int fd) {
     size_t a = r.find(' '), b = r.find(' ', a + 1);
     if (a != std::string::npos && b != std::string::npos) path = r.substr(a + 1, b - a - 1);
   }
-  path = path.substr(0, path.find('?'));
+  const size_t qm = path.find('?');
+  const std::string query = qm == std::string::npos ? "" : path.substr(qm + 1);
+  path = path.substr(0, qm);
+
+  if (path == "/cmd") {
+    if (query.rfind("c=", 0) == 0) pushCommand(query.substr(2, query.find('&') == std::string::npos
+                                                                     ? std::string::npos
+                                                                     : query.find('&') - 2));
+    sendStr(fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    ::close(fd);
+    return;
+  }
 
   if (path == "/stream") return serveStream(fd);
   if (path == "/events") return serveEvents(fd);

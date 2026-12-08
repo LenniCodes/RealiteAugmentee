@@ -121,6 +121,12 @@ void testHeadTilt() {
         "casque : orientation recue et normalisee");
   server.pushHeadOrientation(cv::Vec4d(0, 0, 0, 0));  // abîmée : ignorée
   check(server.headOrientation(0.0, q) && std::abs(q[3] - 1) < 1e-9, "casque : quaternion abime ignore");
+
+  server.pushCommand("restart");
+  server.pushCommand("../etc");  // refusée : caractères interdits
+  std::vector<std::string> cmds = server.takeCommands();
+  check(cmds.size() == 1 && cmds[0] == "restart" && server.takeCommands().empty(),
+        "casque : commande 'restart' recue une seule fois, commande bizarre refusee");
 }
 
 /// Enceinte seule (comme dans le jeu), pour les tests de l'IA.

@@ -42,7 +42,7 @@ GameSounds::GameSounds(AudioOutput& out, const std::string& dir) : out_(out) {
     sfx_[i] = file ? file : std::make_shared<const std::vector<float>>(synthesize(s));
     lastPlayed_[i] = -1e9;
   }
-  for (std::string name : {"level1", "level2", "level3", "crushed", "lost", "victory"}) {
+  for (std::string name : {"level1", "level2", "level3", "crushed", "lost"}) {
     if (Sound v = loadVoice(base, name)) voices_[name] = v;
   }
   for (const Sound& s : sfx_) out_.preload(s);
@@ -113,8 +113,7 @@ void GameSounds::handle(const std::vector<GameEvent>& events, double now) {
       case K::Lost:
         queueVoice("lost");
         break;
-      case K::Victory:
-        queueVoice("victory");
+      case K::Victory:  // pas de réplique : celle de Larry écrasé vient d'être dite
         break;
     }
   }

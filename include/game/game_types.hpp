@@ -4,7 +4,7 @@
 #include <opencv2/core.hpp>
 
 /// Repère du jeu = repère de la feuille (mm) : origine au centre, X le long du grand côté,
-/// Y le long du petit côté, Z vers la caméra. Larry se tient à l'origine.
+/// Y le long du petit côté, Z vers la caméra. Larry part de l'origine (il ne bouge qu'au niveau 5 et 6).
 using Vec2 = cv::Vec2d;
 
 enum class WallType { Normal, Bouncy, Spiked, Border };  ///< Border : mur d'enceinte au bord de la feuille
@@ -15,6 +15,7 @@ struct Wall {
   WallType type = WallType::Normal;
   int slot = -1;                     ///< côté de l'hexagone autour de Larry (0..5)
   double age = 0.0;                  ///< secondes depuis la construction (animation de montée)
+  bool outer = false;                ///< mur de l'enceinte (bas, au bord de la feuille), même à pics
 };
 
 /// Bobby, la boule. Petit par rapport à la feuille (297 x 210 mm) pour laisser de la place au
@@ -25,7 +26,7 @@ struct Ball {
   double radius = 8.0;  ///< mm
 };
 
-/// Boule de feu lancée par Larry (niveau 3). Larry la lance par-dessus ses propres murs ; elle
+/// Boule de feu lancée par Larry (niveaux 4 à 6). Larry la lance par-dessus ses propres murs ; elle
 /// s'éteint sur l'enceinte et sur les barricades.
 struct Fireball {
   Vec2 pos;
@@ -69,9 +70,20 @@ struct LevelConfig {
   double barricadePeriod = 0.0; ///< délai entre deux barricades (s)
   double fireballPeriod = 0.0;  ///< Larry lance une boule de feu toutes les N s (0 = jamais)
   double fireballSpeed = 0.0;   ///< vitesse des boules de feu (mm/s)
+  double larrySpeed = 0.0;      ///< Larry se déplace (avec ses murs) à cette vitesse (mm/s ; 0 = immobile)
+  bool spikedBorders = false;   ///< enceinte à pics, sauf autour du coin de départ
 };
 
-constexpr int kLevelCount = 3;
-LevelConfig levelConfig(int level);  ///< niveaux 1 à 3
+/// Coins refuges : dans un quart de disque de ce rayon autour de chaque coin de la feuille, Bobby
+/// ne prend aucun dégât (les boules de feu s'y éteignent, Larry n'y pose pas de barricade).
+constexpr double kSafeCornerRadius = 50.0;
+/// Centre de Bobby dans un des 4 coins refuges de la feuille `sheet` ?
+inline bool inSafeCorner(Vec2 p, cv::Size2d sheet) {
+  const Vec2 corner(p[0] < 0 ? -sheet.width / 2 : sheet.width / 2, p[1] < 0 ? -sheet.height / 2 : sheet.height / 2);
+  return cv::norm(p - corner) < kSafeCornerRadius;
+}
+
+constexpr int kLevelCount = 6;
+LevelConfig levelConfig(int level);  ///< niveaux 1 à 6
 
 #endif

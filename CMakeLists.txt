@@ -24,6 +24,7 @@ set(CORE_SRC
     src/game/tilt.cpp
     src/game/larry_builder.cpp
     src/game/larry_ai.cpp
+    src/game/play_learning.cpp
     src/game/game.cpp
     src/game/sprites.cpp
     src/game/game_renderer.cpp

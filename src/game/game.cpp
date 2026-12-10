@@ -7,18 +7,50 @@
 
 Game::Game(const PhysicsParams& p, cv::Size2d sheet, unsigned seed)
     : params_(p), sheet_(sheet), builder_(p.fortressRadius), ai_(p, sheet), rng_(seed) {
-  // Enceinte : 4 murs le long des bords, face extérieure au ras de la feuille.
-  const double x = sheet_.width / 2.0 - p.wallThickness / 2.0, y = sheet_.height / 2.0 - p.wallThickness / 2.0;
-  const Vec2 corners[4] = {Vec2(-x, y), Vec2(x, y), Vec2(x, -y), Vec2(-x, -y)};
-  for (int i = 0; i < 4; ++i) {
-    Wall w;
-    w.a = corners[i];
-    w.b = corners[(i + 1) % 4];
-    w.type = WallType::Border;
-    w.age = 1e9;  // déjà construit
-    borders_.push_back(w);
-  }
+  borders_ = makeBorders(sheet_, params_, false);
   startLevel(1);
+}
+
+std::vector<Wall> Game::makeBorders(cv::Size2d sheet, const PhysicsParams& p, bool spiked) {
+  // Enceinte : 4 murs le long des bords, face extérieure au ras de la feuille.
+  const double x = sheet.width / 2.0 - p.wallThickness / 2.0, y = sheet.height / 2.0 - p.wallThickness / 2.0;
+  const Vec2 corners[4] = {Vec2(-x, y), Vec2(x, y), Vec2(x, -y), Vec2(-x, -y)};  // corners[0] : coin de départ
+  // Longueur d'enceinte (depuis le coin de départ) qui reste sans pics : tout ce qui est dans le
+  // coin refuge de départ.
+  const double gap = sheet.width / 2.0 - x;
+  const double safe = std::sqrt(std::max(0.0, kSafeCornerRadius * kSafeCornerRadius - gap * gap)) - gap;
+  std::vector<Wall> out;
+  auto add = [&](Vec2 a, Vec2 b, WallType t) {
+    Wall w;
+    w.a = a;
+    w.b = b;
+    w.type = t;
+    w.outer = true;
+    w.age = 1e9;  // déjà construit
+    out.push_back(w);
+  };
+  for (int i = 0; i < 4; ++i) {
+    const Vec2 a = corners[i], b = corners[(i + 1) % 4];
+    if (!spiked) {
+      add(a, b, WallType::Border);
+      continue;
+    }
+    const Vec2 dir = (b - a) / cv::norm(b - a);
+    if (i == 0) {  // haut : part du coin de départ
+      add(a, a + dir * safe, WallType::Border);
+      add(a + dir * safe, b, WallType::Spiked);
+    } else if (i == 3) {  // gauche : arrive au coin de départ
+      add(a, b - dir * safe, WallType::Spiked);
+      add(b - dir * safe, b, WallType::Border);
+    } else {
+      add(a, b, WallType::Spiked);
+    }
+  }
+  return out;
+}
+
+double Game::fortressReach() const {
+  return params_.fortressRadius / std::cos(3.14159265358979323846 / LarryBuilder::kSlots) + params_.wallThickness;
 }
 
 void Game::setPhase(GamePhase p) {
@@ -27,6 +59,28 @@ void Game::setPhase(GamePhase p) {
 }
 
 void Game::startLevel(int level) { startLevel(levelConfig(level)); }
+
+Vec2 Game::startPosition() const {
+  return Vec2(-sheet_.width / 2 + 30.0, sheet_.height / 2 - 30.0);  // dans le coin refuge
+}
+
+bool Game::takeFinishedRun(RunRecord& out) {
+  if (!haveFinished_) return false;
+  out = finished_;
+  haveFinished_ = false;
+  return true;
+}
+
+void Game::finishRun(bool won, const std::string& cause) {
+  finished_ = RunRecord();
+  finished_.level = config_.number;
+  finished_.won = won;
+  finished_.time = phaseTime_;
+  finished_.trail = trail_;
+  finished_.trail.push_back(ball_.pos);
+  finished_.cause = cause;
+  haveFinished_ = true;
+}
 
 std::vector<GameEvent> Game::takeEvents() {
   std::vector<GameEvent> out;
@@ -41,17 +95,29 @@ void Game::startLevel(const LevelConfig& config) {
   started_ = true;
   emit(start);
   config_ = ai_.adapt(config);  // Larry s'ajuste au niveau du joueur
+  borders_ = makeBorders(sheet_, params_, config_.spikedBorders);
+  larryPos_ = larryDest_ = Vec2(0, 0);
+  destTimer_ = 0.0;
+  ai_.setPosition(larryPos_);
+  ai_.clearDestination();
   walls_.clear();
   barricades_.clear();
   fireballs_.clear();
   splats_.clear();
   lostReason_.clear();
-  // Bobby part d'un coin.
+  // Bobby part du coin refuge en haut à gauche.
   ball_ = Ball();
-  ball_.pos = Vec2(-0.37 * sheet_.width, 0.30 * sheet_.height);
+  ball_.pos = startPosition();
+  trail_.clear();
+  trailTimer_ = 0.0;
   accumulator_ = sinceBuild_ = sinceReact_ = sinceBarricade_ = sinceFireball_ = buildAnim_ = 0.0;
   sinceReact_ = config_.reactCooldown;  // le premier mur réflexe est possible tout de suite
+  resumeIn_ = 0.0;
   setPhase(GamePhase::Ready);
+}
+
+void Game::holdForRecalibration() {
+  if (phase_ == GamePhase::Playing) resumeIn_ = kResumeTime;
 }
 
 void Game::update(double dt, Vec2 accel, bool havePose) {
@@ -67,12 +133,21 @@ void Game::update(double dt, Vec2 accel, bool havePose) {
 
   switch (phase_) {
     case GamePhase::Ready:
-      if (!havePose) return;  // on attend la feuille pour calibrer la position "à plat"
+      // On attend la feuille pour calibrer la position "à plat" : perdue, le compte à rebours
+      // repart de zéro (la position calibrée doit venir de 3 s sur la feuille, pas d'autre chose).
+      if (!havePose) {
+        phaseTime_ = 0.0;
+        return;
+      }
       phaseTime_ += dt;
       if (phaseTime_ >= kReadyTime) setPhase(GamePhase::Playing);
       return;
     case GamePhase::Playing:
       if (!havePose) return;  // feuille perdue : le jeu se fige
+      if (resumeIn_ > 0) {
+        resumeIn_ = std::max(0.0, resumeIn_ - dt);
+        return;
+      }
       phaseTime_ += dt;
       simulate(dt, accel);
       return;
@@ -105,9 +180,40 @@ std::vector<Wall> Game::solidWalls() const {
   return solid;
 }
 
+void Game::moveLarry(double dt) {
+  if (config_.larrySpeed <= 0) return;
+  destTimer_ -= dt;
+  if (destTimer_ <= 0.0) {  // Larry revoit où aller (Bobby bouge, des barricades apparaissent)
+    larryDest_ = ai_.chooseDestination(ball_, barricades_, borders_);
+    destTimer_ = 1.5;
+  }
+  const Vec2 to = larryDest_ - larryPos_;
+  const double d = cv::norm(to);
+  if (d < 0.5) return;
+  // Bobby tout près : Larry s'arrête et se défend (ses murs ne doivent pas pousser Bobby).
+  const double reach = fortressReach();
+  if (cv::norm(ball_.pos - larryPos_) < reach + ball_.radius + 25.0) return;
+  const Vec2 step = to / d * std::min(d, config_.larrySpeed * dt);
+  const Vec2 next = larryPos_ + step;
+  for (const Wall& b : barricades_)
+    if (cv::norm(next - closestOnSegment(next, b.a, b.b)) < reach + 4.0) return;  // bloqué par une barricade
+  larryPos_ = next;
+  for (Wall& w : walls_) {  // ses murs le suivent
+    w.a += step;
+    w.b += step;
+  }
+  ai_.setPosition(larryPos_);
+}
+
 void Game::simulate(double dt, Vec2 accel) {
+  moveLarry(dt);
   const std::vector<Wall> solid = solidWalls();
   ai_.think(ball_, accel, solid, dt);  // Larry observe et prévoit avant d'agir
+  trailTimer_ -= dt;
+  if (trailTimer_ <= 0.0) {  // trajet de Bobby, pour apprendre des parties
+    trail_.push_back(ball_.pos);
+    trailTimer_ = RunRecord::kTrailStep;
+  }
 
   accumulator_ += dt;
   while (accumulator_ >= params_.step && phase_ == GamePhase::Playing) {
@@ -128,16 +234,17 @@ void Game::simulate(double dt, Vec2 accel) {
       }
     }
 
-    // Larry (à l'origine) : écrasé si Bobby arrive assez vite, sinon Bobby rebondit dessus.
+    // Larry : écrasé si Bobby arrive assez vite, sinon Bobby rebondit dessus.
     const double reach = ball_.radius + params_.larryRadius;
-    const double dist = cv::norm(ball_.pos);
+    const Vec2 rel = ball_.pos - larryPos_;
+    const double dist = cv::norm(rel);
     if (dist < reach) {
       if (cv::norm(ball_.vel) >= params_.killSpeed) {
         crushLarry();
         return;
       }
-      Vec2 n = dist > 1e-9 ? ball_.pos / dist : Vec2(1, 0);
-      ball_.pos = n * reach;
+      Vec2 n = dist > 1e-9 ? rel / dist : Vec2(1, 0);
+      ball_.pos = larryPos_ + n * reach;
       double vn = ball_.vel.dot(n);
       if (vn < 0) {
         ball_.vel -= 1.6 * vn * n;
@@ -160,8 +267,13 @@ void Game::simulate(double dt, Vec2 accel) {
       f.pos += f.vel * h;
       f.age += h;
       if (cv::norm(f.pos - ball_.pos) < f.radius + ball_.radius) {
-        lose("Bobby a pris une boule de feu");
-        return;
+        if (!inSafeCorner(ball_.pos, sheet_)) {
+          lose("Bobby a pris une boule de feu");
+          return;
+        }
+        emit({GameEvent::Kind::FireballOut});  // coin refuge : la boule de feu s'éteint sur Bobby
+        fireballs_.erase(fireballs_.begin() + long(i));
+        continue;
       }
       bool hitWall = false;
       for (const std::vector<Wall>* set : {&barricades_, &borders_})
@@ -184,7 +296,8 @@ void Game::simulate(double dt, Vec2 accel) {
   sinceReact_ += dt;
   sinceBarricade_ += dt;
   sinceFireball_ += dt;
-  const bool charging = cv::norm(ball_.pos) < config_.reactRadius && ball_.vel.dot(-ball_.pos) > 0;
+  const Vec2 rel = ball_.pos - larryPos_;
+  const bool charging = cv::norm(rel) < config_.reactRadius && ball_.vel.dot(-rel) > 0;
   const bool foreseen = th.timeToFortress >= 0 && th.timeToFortress < 0.35 && th.threat > 0.3;
   if (sinceBuild_ >= config_.buildPeriod) {
     buildWall();
@@ -206,7 +319,7 @@ void Game::buildWall() {
 
   std::uniform_real_distribution<double> u(0.0, 1.0);
   const WallType type = ai_.chooseType(config_, u(rng_));
-  walls_.push_back(builder_.makeWall(slot, type));
+  walls_.push_back(builder_.makeWall(slot, type, larryPos_));
   buildAnim_ = 0.6;
   GameEvent built{GameEvent::Kind::WallBuilt};
   built.wall = type;
@@ -234,15 +347,18 @@ void Game::buildBarricade() {
 }
 
 void Game::throwFireball(Vec2 accel) {
-  // Bobby collé à l'hexagone : trop près pour viser, Larry attend.
-  if (cv::norm(ball_.pos) < params_.fortressRadius + ball_.radius + 15.0) return;
+  // Bobby collé à l'hexagone (trop près pour viser) ou à l'abri dans un coin : Larry attend
+  // qu'il en sorte pour tirer.
+  if (cv::norm(ball_.pos - larryPos_) < params_.fortressRadius + ball_.radius + 15.0) return;
+  if (inSafeCorner(ball_.pos, sheet_)) return;
   sinceFireball_ = 0.0;
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   Fireball f;
   f.target = ai_.aimFireball(ball_, accel, solidWalls(), config_.fireballSpeed, u(rng_));
-  const double d = cv::norm(f.target);
-  f.vel = (d > 1e-9 ? f.target / d : Vec2(1, 0)) * config_.fireballSpeed;
-  f.pos = Vec2(0, 0);
+  const Vec2 dir = f.target - larryPos_;
+  const double d = cv::norm(dir);
+  f.vel = (d > 1e-9 ? dir / d : Vec2(1, 0)) * config_.fireballSpeed;
+  f.pos = larryPos_;
   fireballs_.push_back(f);
   buildAnim_ = 0.4;  // Larry lève les bras pour lancer
   emit({GameEvent::Kind::FireballThrown});
@@ -251,6 +367,7 @@ void Game::throwFireball(Vec2 accel) {
 void Game::lose(const std::string& why) {
   lostReason_ = why;
   ai_.onLevelEnd(false, phaseTime_);
+  finishRun(false, why);
   fireballs_.clear();
   setPhase(GamePhase::Lost);
   emit({GameEvent::Kind::Lost});
@@ -259,14 +376,15 @@ void Game::lose(const std::string& why) {
 void Game::crushLarry() {
   // Taches de sang autour de Larry, projetées dans la direction du choc.
   ai_.onLevelEnd(true, phaseTime_);
+  finishRun(true, "");
   fireballs_.clear();
   std::uniform_real_distribution<double> ang(-1.2, 1.2), dist(3.0, 20.0), rad(1.5, 5.5);
   double dir = std::atan2(ball_.vel[1], ball_.vel[0]);
   splats_.clear();
-  splats_.push_back({Vec2(0, 0), 8.5});
+  splats_.push_back({larryPos_, 8.5});
   for (int i = 0; i < 14; ++i) {
     double a = dir + ang(rng_), d = dist(rng_);
-    splats_.push_back({Vec2(d * std::cos(a), d * std::sin(a)), rad(rng_)});
+    splats_.push_back({larryPos_ + Vec2(d * std::cos(a), d * std::sin(a)), rad(rng_)});
   }
   setPhase(GamePhase::LarryCrushed);
   emit({GameEvent::Kind::LarryCrushed});

@@ -16,10 +16,10 @@ double angleGap(double a, double b) {
 }
 }  // namespace
 
-Wall LarryBuilder::makeWall(int slot, WallType type) const {
+Wall LarryBuilder::makeWall(int slot, WallType type, Vec2 larry) const {
   const double th = slotAngle(slot);
   const double half = apothem_ * std::tan(kPi / kSlots);  // demi-côté de l'hexagone
-  const Vec2 center(apothem_ * std::cos(th), apothem_ * std::sin(th));
+  const Vec2 center = larry + Vec2(apothem_ * std::cos(th), apothem_ * std::sin(th));
   const Vec2 tangent(-std::sin(th), std::cos(th));
   Wall w;
   w.a = center - half * tangent;

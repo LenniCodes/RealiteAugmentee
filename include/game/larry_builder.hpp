@@ -21,8 +21,8 @@ class LarryBuilder {
   /// -1 si aucun côté ne convient.
   int chooseSlot(const Ball& ball, const std::vector<Wall>& walls, double clearance) const;
 
-  /// Mur du côté `slot` de l'hexagone.
-  Wall makeWall(int slot, WallType type) const;
+  /// Mur du côté `slot` de l'hexagone centré sur `center` (là où est Larry).
+  Wall makeWall(int slot, WallType type, Vec2 center = Vec2(0, 0)) const;
 
   double apothem() const { return apothem_; }
 

@@ -19,6 +19,7 @@
 ///   /events     événements en direct (Server-Sent Events), ex. les sons à jouer
 ///   /pose       orientation de la tête (page -> jeu)
 ///   /cmd        commande de la page (gestes du joueur), ex. /cmd?c=restart
+///   /frame      image de la caméra du casque (page -> jeu, POST d'un JPEG)
 ///   /<nom>      fichiers déposés avec setFile() ; "/" sert "index.html"
 class MjpegServer {
  public:
@@ -50,14 +51,30 @@ class MjpegServer {
   std::vector<std::string> takeCommands();
   /// Ajoute une commande (fait par /cmd ; public pour les tests). Lettres, chiffres et _ seulement.
   void pushCommand(const std::string& c);
+  /// Commande avec un point de l'image, ex. "click_120_45" : vrai si `cmd` = `verb`_X_Y.
+  static bool parsePointCommand(const std::string& cmd, const std::string& verb, cv::Point& p);
+
+  /// Image de la caméra du casque envoyée par la page (POST /frame, corps = JPEG) : attend la
+  /// prochaine (au plus `timeout` s) et la décode. Les images arrivées entre deux appels sont
+  /// sautées : on prend toujours la plus récente. Faux si rien n'est arrivé à temps.
+  bool waitCameraFrame(cv::Mat& bgr, double timeout);
+  /// Enregistre une image JPEG de la caméra (fait par /frame ; public pour les tests).
+  void pushCameraJpeg(std::vector<unsigned char> jpeg);
+  /// Longueur du corps annoncée dans les en-têtes HTTP (Content-Length, sans tenir compte de la casse).
+  static bool parseContentLength(const std::string& headers, size_t& length);
 
  private:
   struct File {
     std::string type;
     std::shared_ptr<const std::vector<unsigned char>> data;
   };
+  struct Worker {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
   void acceptLoop();
   void serve(int fd);
+  void receiveFrame(int fd, const std::string& received);
   void serveStream(int fd);
   void serveEvents(int fd);
 
@@ -66,7 +83,7 @@ class MjpegServer {
   std::atomic<bool> running_{false};
   std::atomic<int> clients_{0};
   std::thread acceptThread_;
-  std::vector<std::thread> workers_;
+  std::vector<Worker> workers_;  ///< une connexion chacun ; ceux qui ont fini sont rejoints au fur et à mesure
   std::mutex workersMutex_;
 
   std::mutex frameMutex_;
@@ -82,6 +99,11 @@ class MjpegServer {
 
   std::mutex commandsMutex_;
   std::vector<std::string> commands_;
+
+  std::mutex cameraMutex_;
+  std::condition_variable cameraCv_;
+  std::vector<unsigned char> cameraJpeg_;
+  unsigned long cameraId_ = 0, cameraTaken_ = 0;
 
   std::mutex eventsMutex_;
   std::condition_variable eventsCv_;

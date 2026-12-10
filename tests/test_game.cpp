@@ -1,9 +1,16 @@
 // Tests des règles du jeu, sans caméra ni affichage. Lancer : ctest (ou ./test_game).
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #if CV_VERSION_MAJOR >= 5
 #include <opencv2/3d.hpp>
@@ -17,8 +24,11 @@
 #include "game/game.hpp"
 #include "game/larry_builder.hpp"
 #include "game/pause_menu.hpp"
+#include "game/play_learning.hpp"
 #include "io/mjpeg_pipe.hpp"
 #include "io/mjpeg_server.hpp"
+#include "tracking/sheet_tracker.hpp"
+#include <opencv2/imgproc.hpp>
 
 #include <opencv2/imgcodecs.hpp>
 #include "game/physics.hpp"
@@ -127,6 +137,54 @@ void testHeadTilt() {
   std::vector<std::string> cmds = server.takeCommands();
   check(cmds.size() == 1 && cmds[0] == "restart" && server.takeCommands().empty(),
         "casque : commande 'restart' recue une seule fois, commande bizarre refusee");
+  cv::Point pt;
+  check(MjpegServer::parsePointCommand("click_120_45", "click", pt) && pt == cv::Point(120, 45) &&
+            !MjpegServer::parsePointCommand("hover_1_2", "click", pt) &&
+            !MjpegServer::parsePointCommand("click_1", "click", pt),
+        "casque : commande de pointage click_X_Y lue");
+
+  // Caméra du casque filmée par la page : images JPEG reçues sur /frame.
+  size_t len = 0;
+  check(MjpegServer::parseContentLength("POST /frame HTTP/1.1\r\nHost: x\r\ncontent-length:  1234\r\n", len) &&
+            len == 1234 && !MjpegServer::parseContentLength("GET / HTTP/1.1\r\nHost: x\r\n", len),
+        "casque : longueur du corps lue dans les en-tetes (Content-Length)");
+  cv::Mat img(48, 64, CV_8UC3, cv::Scalar(30, 140, 220)), got;
+  std::vector<unsigned char> jpeg;
+  cv::imencode(".jpg", img, jpeg);
+  check(!server.waitCameraFrame(got, 0.01), "camera du casque : rien recu -> pas d'image");
+  server.pushCameraJpeg(jpeg);
+  server.pushCameraJpeg(jpeg);  // deux d'un coup : une seule lecture (la plus récente)
+  const bool first = server.waitCameraFrame(got, 0.1);
+  check(first && got.size() == img.size() && cv::norm(got.at<cv::Vec3b>(10, 10), cv::Vec3b(30, 140, 220)) < 10 &&
+            !server.waitCameraFrame(got, 0.01),
+        "camera du casque : image JPEG decodee, la plus recente une seule fois");
+
+  // Bout en bout : un POST /frame sur une vraie connexion, comme la page.
+  MjpegServer live(18093);
+  if (live.start()) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(18093);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool sent = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    const std::string head = "POST /frame HTTP/1.1\r\nHost: localhost\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                             std::to_string(jpeg.size()) + "\r\n\r\n";
+    sent = sent && ::send(fd, head.data(), head.size(), 0) == ssize_t(head.size());
+    // Corps envoyé en deux morceaux, comme sur un vrai réseau.
+    const size_t half = jpeg.size() / 2;
+    sent = sent && ::send(fd, jpeg.data(), half, 0) == ssize_t(half);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sent = sent && ::send(fd, jpeg.data() + half, jpeg.size() - half, 0) == ssize_t(jpeg.size() - half);
+    char reply[64] = {0};
+    sent = sent && ::recv(fd, reply, sizeof(reply) - 1, 0) > 0;
+    ::close(fd);
+    check(sent && std::string(reply).find("204") != std::string::npos && live.waitCameraFrame(got, 1.0) &&
+              got.size() == img.size(),
+          "camera du casque : POST /frame recu en morceaux et decode");
+  } else {
+    std::printf("  (port 18093 pris : test /frame sur le reseau saute)\n");
+  }
 }
 
 /// Enceinte seule (comme dans le jeu), pour les tests de l'IA.
@@ -254,7 +312,7 @@ void testLarryAI() {
 
   {  // Adaptation : victoires rapides -> Larry plus rapide ; défaites -> plus indulgent.
     LarryAI ai(p, sheet);
-    const LevelConfig base = levelConfig(3);
+    const LevelConfig base = levelConfig(4);  // le premier niveau avec des boules de feu
     ai.onLevelEnd(true, 12.0);
     ai.onLevelEnd(true, 15.0);
     const LevelConfig hard = ai.adapt(base);
@@ -267,6 +325,152 @@ void testLarryAI() {
                      hard.buildPeriod, base.buildPeriod));
     check(ai.skill() < 0 && easy.buildPeriod > base.buildPeriod && easy.fireballSpeed < base.fireballSpeed,
           cv::format("adaptation : joueur en difficulte (%.1f) -> mur toutes les %.1f s", ai.skill(), easy.buildPeriod));
+  }
+}
+
+/// Distance moyenne des points de `path` à la ligne brisée `ref`.
+double meanDistance(const std::vector<Vec2>& path, const std::vector<Vec2>& ref) {
+  double sum = 0;
+  for (const Vec2& p : path) {
+    double best = 1e9;
+    for (size_t i = 1; i < ref.size(); ++i) best = std::min(best, cv::norm(p - closestOnSegment(p, ref[i - 1], ref[i])));
+    sum += best;
+  }
+  return path.empty() ? 1e9 : sum / double(path.size());
+}
+
+void testLearning() {
+  const Game g;
+  const Vec2 start = g.startPosition();
+  const std::vector<Wall> borders = g.borders();
+  const double clearance = 11.0;
+
+  {  // Partie terminée : le jeu donne le trajet de Bobby et le résultat.
+    Game game;
+    game.startLevel(noWalls());
+    skipReady(game);
+    for (int i = 0; i < 150 && game.phase() == GamePhase::Playing; ++i) run(game, 1.0 / 30, towardLarry(game, 1500));
+    RunRecord r;
+    const bool got = game.takeFinishedRun(r);
+    RunRecord again;
+    check(got && r.won && r.trail.size() > 3 && cv::norm(r.trail.front() - start) < 1e-9 && !game.takeFinishedRun(again),
+          cv::format("apprentissage : partie gagnee enregistree (%d points de trajet)", int(r.trail.size())));
+  }
+
+  // Les joueurs gagnent en longeant le haut de la feuille puis en descendant sur Larry.
+  std::vector<Vec2> route;
+  for (double x = start[0]; x <= 0; x += 5) route.emplace_back(x, start[1]);
+  for (double y = start[1]; y >= 0; y -= 5) route.emplace_back(0, y);
+  PlayLearner learner;
+  const std::vector<Vec2> before = learner.advisedPath(1, start, borders, clearance);
+  for (int i = 0; i < 3; ++i) {
+    RunRecord r;
+    r.level = 1;
+    r.won = true;
+    r.time = 12;
+    r.trail = route;
+    learner.record(r);
+  }
+  const std::vector<Vec2> after = learner.advisedPath(1, start, borders, clearance);
+  check(meanDistance(after, route) < 0.5 * meanDistance(before, route),
+        cv::format("apprentissage : le chemin conseille suit les victoires (ecart %.0f mm, avant %.0f mm)",
+                   meanDistance(after, route), meanDistance(before, route)));
+
+  {  // Endroit où les joueurs meurent souvent : le chemin conseillé le contourne.
+    PlayLearner l;
+    const Vec2 trap = (start + Vec2(0, 0)) * 0.5;
+    for (int i = 0; i < 4; ++i) {
+      RunRecord r;
+      r.level = 3;
+      r.won = false;
+      r.cause = "Bobby a pris une boule de feu";
+      r.trail = {start, trap};
+      l.record(r);
+    }
+    const std::vector<Vec2> plain = PlayLearner().advisedPath(3, start, borders, clearance);
+    const std::vector<Vec2> safe = l.advisedPath(3, start, borders, clearance);
+    auto closest = [&](const std::vector<Vec2>& p) {
+      double d = 1e9;
+      for (const Vec2& q : p) d = std::min(d, cv::norm(q - trap));
+      return d;
+    };
+    check(closest(safe) > closest(plain) + 15,
+          cv::format("apprentissage : evite l'endroit mortel (passe a %.0f mm au lieu de %.0f)", closest(safe),
+                     closest(plain)));
+  }
+
+  // Deux routes possibles : par le haut (y du départ, puis descente sur Larry) ou par le côté
+  // (x du départ jusqu'au milieu, puis vers Larry).
+  std::vector<Vec2> side;
+  for (double y = start[1]; y >= 0; y -= 5) side.emplace_back(start[0], y);
+  for (double x = start[0]; x <= 0; x += 5) side.emplace_back(x, 0);
+  auto play = [](PlayLearner& l, int level, const std::vector<Vec2>& trail, bool won) {
+    RunRecord r;
+    r.level = level;
+    r.won = won;
+    r.time = 12;
+    r.cause = won ? "" : "Larry a construit 6 murs";
+    r.trail = trail;
+    l.record(r);
+  };
+  {  // Beaucoup de défaites par le côté, quelques victoires par le haut : on conseille le haut.
+    PlayLearner l;
+    for (int i = 0; i < 6; ++i) play(l, 2, side, false);
+    for (int i = 0; i < 2; ++i) play(l, 2, route, true);
+    const std::vector<Vec2> p = l.advisedPath(2, start, borders, clearance);
+    check(meanDistance(p, route) < 0.5 * meanDistance(p, side),
+          cv::format("apprentissage : route gagnante preferee a la route perdante (ecart %.0f mm contre %.0f mm)",
+                     meanDistance(p, route), meanDistance(p, side)));
+  }
+  {  // Le joueur a changé de route : les vieilles parties s'effacent.
+    PlayLearner l;
+    for (int i = 0; i < 6; ++i) play(l, 1, side, true);
+    for (int i = 0; i < 12; ++i) play(l, 1, route, true);
+    const std::vector<Vec2> p = l.advisedPath(1, start, borders, clearance);
+    check(meanDistance(p, route) < 0.5 * meanDistance(p, side),
+          cv::format("apprentissage : suit la route recente (ecart %.0f mm, ancienne route %.0f mm)",
+                     meanDistance(p, route), meanDistance(p, side)));
+  }
+  {  // Rester sur place ne compte pas plus que passer : pas de "bonne case" au départ.
+    PlayLearner l;
+    std::vector<Vec2> lingering(80, start);
+    lingering.insert(lingering.end(), route.begin(), route.end());
+    for (int i = 0; i < 3; ++i) play(l, 1, lingering, true);
+    check(std::abs(l.cost(1, start) - l.cost(1, route[route.size() / 2])) < 0.15,
+          cv::format("apprentissage : attendre au depart ne le rend pas plus attirant (%.2f contre %.2f)",
+                     l.cost(1, start), l.cost(1, route[route.size() / 2])));
+  }
+
+  {  // Sauvegarde : tout revient à l'identique (cartes, compteurs, mémoire de Larry).
+    learner.larrySkill = 0.4;
+    learner.larryMemory[3] = 2.5;
+    const std::string path = (std::filesystem::temp_directory_path() / "bobby_learning_test.yml").string();
+    PlayLearner back;
+    const bool ok = learner.save(path) && back.load(path);
+    std::filesystem::remove(path);
+    check(ok && back.runs(1) == 3 && back.wins(1) == 3 && std::abs(back.larrySkill - 0.4) < 1e-9 &&
+              std::abs(back.larryMemory[3] - 2.5) < 1e-9 &&
+              std::abs(back.cost(1, Vec2(0, 60)) - learner.cost(1, Vec2(0, 60))) < 1e-6,
+          "apprentissage : sauvegarde puis relecture identiques");
+    check(!PlayLearner().load(path), "apprentissage : fichier absent -> rien de charge");
+  }
+  {  // Ancien format (cartes bonnes/mauvaises cases) : mémoire de Larry gardée, terrain réappris.
+    const std::string path = (std::filesystem::temp_directory_path() / "bobby_learning_v1.yml").string();
+    std::filesystem::remove(path + ".v1");
+    {
+      cv::FileStorage fs(path, cv::FileStorage::WRITE);
+      fs << "cell" << 10.0 << "grid_w" << 30 << "grid_h" << 21 << "larry_skill" << 0.6;
+      fs << "larry_memory" << cv::Mat(1, LarryAI::kBins, CV_64F, cv::Scalar(0.5));
+      fs << "level1" << "{" << "runs" << 9 << "wins" << 8 << "good" << cv::Mat(21, 30, CV_32F, cv::Scalar(1)) << "}";
+    }
+    PlayLearner old;
+    const bool ok = old.load(path);
+    const bool copied = std::filesystem::exists(path + ".v1");
+    std::filesystem::remove(path);
+    std::filesystem::remove(path + ".v1");
+    check(ok && old.migratedFromV1() && copied && std::abs(old.larrySkill - 0.6) < 1e-9 &&
+              std::abs(old.larryMemory[0] - 0.5) < 1e-9 && old.runs(1) == 0,
+          "apprentissage : ancien fichier -> Larry garde sa memoire, copie .v1, terrain a reapprendre");
   }
 }
 
@@ -334,13 +538,16 @@ void testGame() {
     }
     check(!crushed, "Bobby trop lent -> rebondit sur Larry sans l'ecraser");
   }
-  {  // Niveau 1 sans rien faire : un mur toutes les 10 s, 6 murs -> perdu.
+  {  // Niveau 1 sans rien faire : un mur toutes les 9,1 s (10 s / 1,1), 6 murs -> perdu.
     Game g;
     g.startLevel(1);
     skipReady(g);
-    run(g, 10.5, Vec2(0, 0));
-    check(g.walls().size() == 1, "niveau 1 : un mur au bout de 10 s");
-    run(g, 50.0, Vec2(0, 0));
+    run(g, 8.9, Vec2(0, 0));
+    const size_t before = g.walls().size();
+    run(g, 0.4, Vec2(0, 0));
+    check(before == 0 && g.walls().size() == 1 && std::abs(levelConfig(1).buildPeriod - 10.0 / 1.1) < 1e-9,
+          "niveau 1 : murs 10 % plus rapides -> un mur au bout de 9,1 s");
+    run(g, 46.5, Vec2(0, 0));  // 6e mur à 54,5 s ; on regarde avant le redémarrage (3 s plus tard)
     check(g.phase() == GamePhase::Lost && g.lostReason().find("6 murs") != std::string::npos,
           "niveau 1 : 6 murs -> Larry protege, perdu");
     run(g, Game::kLostTime + 0.1, Vec2(0, 0));
@@ -396,7 +603,7 @@ void testGame() {
     check(g.phase() == GamePhase::Lost && g.lostReason().find("pics") != std::string::npos,
           "mur a pics -> Bobby s'empale, perdu");
   }
-  {  // Niveau 3 : boules de feu. Bobby qui roule sans changer de direction finit touché.
+  {  // Niveau 3 : boules de feu. Bobby qui traverse le haut de la feuille sans changer de direction est touché.
     LevelConfig c = noWalls();
     c.fireballPeriod = 0.8;
     c.fireballSpeed = 200;
@@ -405,11 +612,26 @@ void testGame() {
     skipReady(g);
     bool thrown = false;
     for (int i = 0; i < 150 && g.phase() == GamePhase::Playing; ++i) {
-      run(g, 1.0 / 30, Vec2(250, -120));
+      run(g, 1.0 / 30, Vec2(250, 30));
       for (const GameEvent& e : g.takeEvents()) thrown |= e.kind == GameEvent::Kind::FireballThrown;
     }
     check(thrown && g.phase() == GamePhase::Lost && g.lostReason().find("feu") != std::string::npos,
           "boules de feu : Larry vise la ou Bobby va -> touche, perdu");
+  }
+  {  // Coin refuge : Bobby y reste 10 s, Larry n'y tire pas et Bobby ne prend rien.
+    LevelConfig c = noWalls();
+    c.fireballPeriod = 0.8;
+    c.fireballSpeed = 200;
+    Game g;
+    g.startLevel(c);
+    skipReady(g);
+    int thrown = 0;
+    for (int i = 0; i < 300; ++i) {
+      run(g, 1.0 / 30, Vec2(-250, 250));  // poussé dans le coin de départ
+      for (const GameEvent& e : g.takeEvents()) thrown += e.kind == GameEvent::Kind::FireballThrown;
+    }
+    check(inSafeCorner(g.ball().pos, g.sheet()) && g.phase() == GamePhase::Playing && thrown == 0,
+          "coin refuge : Bobby a l'abri, Larry attend qu'il sorte pour tirer");
   }
   {  // Feuille perdue : le jeu se fige.
     Game g;
@@ -603,6 +825,139 @@ void testMenu() {
   bool inside = true;
   for (const cv::Rect& b : all) inside &= (b & cv::Rect(0, 0, img.cols, img.rows)) == b;
   check(inside, "menu : boutons dans l'image en 640x360");
+  check(all[2].y == all[4].y && all[2].x < all[3].x && all[3].x < all[4].x && all[5].y > all[2].y &&
+            all[5].y == all[7].y,
+        "menu : niveaux 1-3 puis 4-6 sur deux lignes de 3 boutons");
+  m.open();
+  check(m.onKey('6') == A::Level6 && PauseMenu::levelOf(A::Level6) == 6 && PauseMenu::levelOf(A::Quit) == 0,
+        "menu : touche 6 -> niveau 6");
+}
+
+void testRecalibration() {
+  {  // Compte à rebours : feuille perdue -> il repart de zéro (pas de calibration sur autre chose).
+    Game g;
+    run(g, 2.0, Vec2(0, 0));
+    g.update(0.1, Vec2(0, 0), false);
+    run(g, 2.0, Vec2(0, 0));
+    const bool stillReady = g.phase() == GamePhase::Ready;
+    run(g, 1.2, Vec2(0, 0));
+    check(stillReady && g.phase() == GamePhase::Playing, "compte a rebours : feuille perdue -> il recommence a 3 s");
+  }
+  {  // Feuille retrouvée en jeu : tout se fige 2 s (recalibration), puis le jeu reprend.
+    Game g;
+    g.startLevel(noWalls());
+    skipReady(g);
+    g.holdForRecalibration();
+    const Vec2 p0 = g.ball().pos;
+    run(g, 1.5, Vec2(0, 600));
+    const bool frozen = cv::norm(g.ball().pos - p0) < 1e-9 && g.calibrating();
+    run(g, 1.0, Vec2(600, 0));
+    check(frozen && !g.calibrating() && cv::norm(g.ball().pos - p0) > 5,
+          "feuille retrouvee : jeu fige 2 s pour recalibrer, puis reprise");
+    g.startLevel(1);
+    g.holdForRecalibration();  // pendant le compte à rebours : rien de plus
+    check(g.resumeIn() == 0 && g.calibrating(), "feuille retrouvee pendant le compte a rebours : pas de reprise en plus");
+  }
+  {  // Détection : une feuille blanche est acceptée, un rectangle avec du contenu (écran, tableau) non.
+    cv::Mat img(480, 640, CV_8U, cv::Scalar(70));
+    const Quad q = {{200, 120}, {460, 140}, {440, 330}, {190, 320}};
+    std::vector<cv::Point> pts;
+    for (const auto& p : q) pts.emplace_back(p);
+    cv::Mat sheet = img.clone();
+    cv::fillConvexPoly(sheet, pts, cv::Scalar(215));
+    cv::Mat screen = img.clone();
+    cv::fillConvexPoly(screen, pts, cv::Scalar(200));
+    for (int i = 0; i < 12; ++i)  // contenu : bandes sombres
+      cv::line(screen, {200, 140 + i * 15}, {450, 150 + i * 15}, cv::Scalar(20), 5);
+    cv::Mat dark = img.clone();
+    cv::fillConvexPoly(dark, pts, cv::Scalar(40));  // plus sombre que le décor
+    check(SheetTracker::looksLikeBlankSheet(sheet, q) && !SheetTracker::looksLikeBlankSheet(screen, q) &&
+              !SheetTracker::looksLikeBlankSheet(dark, q),
+          "detection : feuille blanche acceptee, ecran ou rectangle sombre refuses");
+  }
+}
+
+void testLevels() {
+  const LevelConfig l3 = levelConfig(3), l4 = levelConfig(4), l5 = levelConfig(5), l6 = levelConfig(6);
+  check(kLevelCount == 6 && l3.spikedChance > 0 && l3.fireballPeriod == 0 && l4.spikedChance > 0 &&
+            l4.fireballPeriod > 0 && l4.larrySpeed == 0 && l5.fireballPeriod > 0 && l5.larrySpeed > 0 &&
+            !l5.spikedBorders && l6.larrySpeed > 0 && l6.spikedBorders && !l4.spikedBorders,
+        "niveaux : 3 pics, 4 + boules de feu, 5 + Larry se deplace, 6 + enceinte a pics");
+
+  // Enceinte du niveau 6 : à pics partout sauf dans le coin refuge de départ.
+  const Game g0;
+  const std::vector<Wall> b6 = Game::makeBorders(g0.sheet(), g0.physics(), true);
+  const Vec2 spawnCorner(-g0.sheet().width / 2, g0.sheet().height / 2);
+  bool ok = true;
+  for (const Wall& w : b6)
+    for (double t : {0.05, 0.5, 0.95}) {
+      const Vec2 q = w.a + t * (w.b - w.a);
+      const bool safe = cv::norm(q - spawnCorner) < kSafeCornerRadius;
+      ok = ok && w.outer && (safe ? w.type == WallType::Border : w.type == WallType::Spiked);
+    }
+  check(ok && b6.size() == 6, "niveau 6 : enceinte a pics, sauf autour du coin de depart");
+
+  auto quiet = [](int level) {  // le niveau sans murs de Larry, barricades ni boules de feu
+    LevelConfig c = levelConfig(level);
+    c.buildPeriod = 1e9;
+    c.reactRadius = 0;
+    c.maxBarricades = 0;
+    c.fireballPeriod = 0;
+    return c;
+  };
+  {  // Niveau 6 : Bobby qui file contre le bord droit s'empale ; contre le haut du coin de départ, il rebondit.
+    Game g;
+    LevelConfig c = quiet(6);
+    c.larrySpeed = 0;
+    g.startLevel(c);
+    skipReady(g);
+    run(g, 1.0, Vec2(0, 600));  // vers le haut, dans le coin de départ
+    const bool aliveAtSpawn = g.phase() == GamePhase::Playing;
+    run(g, 4.0, Vec2(700, 0));  // vers la droite
+    check(aliveAtSpawn && g.phase() == GamePhase::Lost && g.lostReason().find("pics") != std::string::npos,
+          "niveau 6 : bord du coin de depart sans danger, bord a pics mortel");
+  }
+  {  // Niveau 5 : Larry s'éloigne de Bobby, et ses murs le suivent.
+    Game g;
+    LevelConfig c = quiet(5);
+    c.buildPeriod = 1.0;
+    g.startLevel(c);
+    skipReady(g);
+    run(g, 6.0, Vec2(0, 0));
+    const Vec2 L = g.larryPosition();
+    bool attached = !g.walls().empty();
+    for (const Wall& w : g.walls())
+      attached = attached && std::abs(cv::norm((w.a + w.b) * 0.5 - L) - g.physics().fortressRadius) < 1e-6;
+    check(cv::norm(L) > 30 && cv::norm(L - g.ball().pos) > cv::norm(g.ball().pos) + 20 && attached,
+          cv::format("niveau 5 : Larry se deplace loin de Bobby (%.0f, %.0f) avec ses %d murs", L[0], L[1],
+                     int(g.walls().size())));
+    // Larry déplacé (sans murs) : on l'écrase là où il est.
+    Game k;
+    k.startLevel(quiet(5));
+    skipReady(k);
+    run(k, 6.0, Vec2(0, 0));
+    bool crushed = false;
+    for (int i = 0; i < 300 && !crushed; ++i) {
+      const Vec2 to = k.larryPosition() - k.ball().pos;
+      run(k, 1.0 / 30, to / std::max(1e-9, cv::norm(to)) * 1500);
+      crushed = k.phase() == GamePhase::LarryCrushed;
+    }
+    check(crushed && cv::norm(k.larryPosition()) > 30 && cv::norm(k.splats()[0].pos - k.larryPosition()) < 1e-9,
+          "niveau 5 : Larry ecrase a sa nouvelle place (sang compris)");
+  }
+  {  // Larry va là où les joueurs ont du mal : un côté coûteux (appris) l'attire.
+    PhysicsParams p;
+    const cv::Size2d sheet(297, 210);
+    Ball ball;
+    ball.pos = Vec2(0, 80);
+    const std::vector<Wall> borders = Game::makeBorders(sheet, p, false);
+    LarryAI left(p, sheet), right(p, sheet);
+    left.setRouteCost([](Vec2 q) { return q[0] < 0 ? 3.0 : 1.0; });
+    right.setRouteCost([](Vec2 q) { return q[0] > 0 ? 3.0 : 1.0; });
+    const Vec2 dl = left.chooseDestination(ball, {}, borders), dr = right.chooseDestination(ball, {}, borders);
+    check(dl[0] < -20 && dr[0] > 20,
+          cv::format("niveau 5 : Larry choisit le cote dur a atteindre d'apres les parties (%.0f / %.0f)", dl[0], dr[0]));
+  }
 }
 
 void testMjpegParser() {
@@ -639,12 +994,15 @@ int main() {
   testTilt();
   testHeadTilt();
   testLarryAI();
+  testLearning();
   testPhysics();
   testBuilder();
   testGame();
   testEvents();
   testSounds();
   testMenu();
+  testLevels();
+  testRecalibration();
   testMjpegParser();
   std::printf("%s (%d echec(s))\n", failures ? "ECHEC" : "Tous les tests passent", failures);
   return failures ? 1 : 0;

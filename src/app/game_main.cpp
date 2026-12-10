@@ -20,6 +20,7 @@
 #include "game/game.hpp"
 #include "game/game_renderer.hpp"
 #include "game/pause_menu.hpp"
+#include "game/play_learning.hpp"
 #include "game/tilt.hpp"
 #include "io/camera_loader.hpp"
 #include "io/frame_source.hpp"
@@ -32,18 +33,21 @@ namespace {
 
 void usage(const char* prog) {
   std::cout << "Usage : " << prog << " [source] [camera.yaml] [--size LxH] [--assets dossier] [--mute]\n"
-            << "  source        webcam (0, 1...), video ou flux (defaut : 0, la webcam)\n"
+            << "  source        webcam (0, 1...), video ou flux (defaut : 0, la webcam) ;\n"
+            << "                casque : camera du casque filmee par la page (--serve, 8090 par defaut)\n"
             << "  camera.yaml   parametres de la camera (defaut : ../input_camera.yaml)\n"
             << "  --assets D    dossier des assets (defaut : ../assets ; bobby.png remplace la boule generee,\n"
             << "                D/sounds/*.wav les bruitages et les repliques)\n"
             << "  --mute        sans le son\n"
             << "  --record F    enregistre les images brutes de la camera (F.avi)\n"
+            << "  --data F      parties apprises (chemin conseille, memoire de Larry)\n"
+            << "                (defaut : dossier des assets/../data/bobby_learning.yml)\n"
             << "  --head        camera portee sur la tete : suivi plus reactif (auto avec droidcam)\n"
             << "  --head-delay MS  retard de la camera sur l'orientation du casque (defaut 150 ms)\n"
             << "  --serve PORT  joue dans un navigateur (casque : adb reverse) : http://localhost:PORT,\n"
             << "                image + son du jeu ; le son ne sort plus du PC sauf avec --pc-sound\n"
             << "  --sound-test  joue chaque bruitage et chaque replique, puis quitte\n"
-            << "Touches : Echap/p/clic menu pause, q quitter, espace recommencer le niveau, 1/2/3 niveau,\n"
+            << "Touches : Echap/p/clic menu pause, q quitter, espace recommencer le niveau, 1 a 6 niveau,\n"
             << "          c recalibrer 'a plat', i inverser l'inclinaison, d contour de la feuille,\n"
             << "          a voir ce que pense Larry (trajectoire prevue, chemin A*, visee),\n"
             << "          r relancer la detection, m couper/remettre le son, s capture d'ecran\n";
@@ -93,7 +97,7 @@ int soundTest(const std::string& dir) {
   }
   NullAudioOutput silent;
   GameSounds voices(silent, dir);
-  for (const char* v : {"level1", "level2", "level3", "crushed", "lost", "victory"})
+  for (const char* v : {"level1", "level2", "level3", "crushed", "lost"})
     playFor(voices.voice(v), std::string("replique ") + v);
   return 0;
 }
@@ -108,7 +112,7 @@ int main(int argc, char* argv[]) {
   int servePort = 0;
   bool pcSound = false, headMode = false, usingWorldTilt = false;
   double headDelay = 0.15;  // retard de l'image caméra sur l'orientation du casque (s)
-  std::string recordPath;
+  std::string recordPath, dataPath;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
@@ -118,6 +122,8 @@ int main(int argc, char* argv[]) {
       servePort = std::atoi(argv[++i]);
     } else if (a == "--record" && i + 1 < argc) {
       recordPath = argv[++i];
+    } else if (a == "--data" && i + 1 < argc) {
+      dataPath = argv[++i];
     } else if (a == "--head-delay" && i + 1 < argc) {
       headDelay = std::atof(argv[++i]) / 1000.0;
     } else if (a == "--head") {
@@ -149,9 +155,55 @@ int main(int argc, char* argv[]) {
 
   if (testSound) return soundTest(assets + "/sounds");
 
+  // Diffusion du jeu (image + son) vers une page web : celle du casque. Démarrée avant la caméra :
+  // avec la source "casque", c'est cette page qui filme.
+  const bool pageCamera = src == "casque";
+  if (pageCamera && servePort <= 0) servePort = 8090;
+  std::unique_ptr<MjpegServer> server;
+  if (servePort > 0) {
+    server = std::make_unique<MjpegServer>(servePort);
+    if (server->start()) {
+      // Page du casque : tous les fichiers de assets/web (index.html, world.js...).
+      std::error_code ec;
+      for (const auto& entry : std::filesystem::directory_iterator(assets + "/web", ec)) {
+        if (!entry.is_regular_file()) continue;
+        const std::string name = entry.path().filename().string(), ext = entry.path().extension().string();
+        const std::string type = ext == ".html" ? "text/html; charset=utf-8"
+                                 : ext == ".js" ? "text/javascript; charset=utf-8"
+                                 : ext == ".css" ? "text/css; charset=utf-8"
+                                                 : "application/octet-stream";
+        std::ifstream f(entry.path(), std::ios::binary);
+        std::vector<unsigned char> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (!data.empty()) server->setFile(name, type, std::move(data));
+      }
+      std::cout << "Diffusion du jeu : http://localhost:" << servePort << "  (casque : adb reverse tcp:" << servePort
+                << " tcp:" << servePort << ")\n";
+    } else {
+      server.reset();
+      if (pageCamera) return 1;
+    }
+  }
+
   FrameSource in;
   cv::Mat frame;
-  if (!openSource(in, src, camSize, frame)) return 1;
+  if (pageCamera) {
+    // Caméra du casque lue par la page (getUserMedia) : elle marche aussi en immersif, où le
+    // casque coupe la caméra des applis en arrière-plan (DroidCam).
+    MjpegServer* s = server.get();
+    in.open([s](cv::Mat& f) {
+      for (int waited = 0; !gStop; ++waited) {
+        if (s->waitCameraFrame(f, 1.0)) return true;
+        if (waited % 5 == 4) std::cout << "En attente de la camera du casque (ouvrir la page dans le casque)..." << std::endl;
+      }
+      return false;
+    });
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
+    if (!in.read(frame)) return 1;
+    std::cout << "Camera du casque : " << frame.size() << " (envoyee par la page)\n";
+  } else if (!openSource(in, src, camSize, frame)) {
+    return 1;
+  }
   CameraParams cam;
   if (!loadCameraParams(camPath, cam, frame.size())) return 1;
 
@@ -168,7 +220,7 @@ int main(int argc, char* argv[]) {
   // par défaut, réglé pour une caméra fixe, ferait alors traîner le contour derrière la feuille
   // (jusqu'à 11 px mesurés sur un enregistrement du casque) : on le rend plus réactif (2,5 px).
   TrackerParams tp;
-  const bool headCamera = src.rfind("droidcam", 0) == 0 || src.rfind("cmd:", 0) == 0 || headMode;
+  const bool headCamera = src.rfind("droidcam", 0) == 0 || src.rfind("cmd:", 0) == 0 || pageCamera || headMode;
   if (headCamera) {
     tp.filterMinCutoff = 2.5;
     tp.filterBeta = 0.2;
@@ -177,20 +229,36 @@ int main(int argc, char* argv[]) {
   Game game;
   TiltGravity tilt;
   GameRenderer renderer(assets);
-  // Diffusion du jeu (image + son) vers une page web : celle du casque.
-  std::unique_ptr<MjpegServer> server;
-  if (servePort > 0) {
-    server = std::make_unique<MjpegServer>(servePort);
-    if (server->start()) {
-      std::ifstream page(assets + "/web/index.html", std::ios::binary);
-      std::vector<unsigned char> html((std::istreambuf_iterator<char>(page)), std::istreambuf_iterator<char>());
-      if (!html.empty()) server->setFile("index.html", "text/html; charset=utf-8", std::move(html));
-      std::cout << "Diffusion du jeu : http://localhost:" << servePort << "  (casque : adb reverse tcp:" << servePort
-                << " tcp:" << servePort << ")\n";
-    } else {
-      server.reset();
-    }
+
+  // Apprentissage : parties des joueurs (chemin conseillé) et ce que Larry a retenu d'eux.
+  if (dataPath.empty()) dataPath = assets + "/../data/bobby_learning.yml";
+  PlayLearner learner(game.sheet());
+  if (learner.load(dataPath)) {
+    game.ai().setAttacks(learner.larryMemory);
+    game.ai().setSkill(learner.larrySkill);
+    int total = 0;
+    for (int l = 1; l <= kLevelCount; ++l) total += learner.runs(l);
+    std::cout << "Apprentissage : " << total << " partie(s) deja jouee(s) (" << dataPath << ")\n";
+    if (learner.migratedFromV1())
+      std::cout << "Apprentissage : ancien format -> memoire de Larry gardee, terrain a reapprendre (copie : "
+                << dataPath << ".v1)\n";
   }
+  // Début de niveau : chemin conseillé appris des parties, et Larry prévoit avec les mêmes données.
+  auto prepareLevel = [&](int level) {
+    const double clearance = Ball().radius + game.physics().wallThickness / 2 + 1.0;
+    renderer.setGuide(learner.advisedPath(level, game.startPosition(), game.borders(), clearance), learner.runs(level));
+    game.ai().setRouteCost(learner.runs(level) > 0 ? learner.costMap(level) : CostMap{});
+  };
+  auto learnFrom = [&](const RunRecord& run) {
+    learner.record(run);
+    learner.larryMemory = game.ai().attacks();
+    learner.larrySkill = game.ai().skill();
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(dataPath).parent_path(), ec);
+    if (!learner.save(dataPath)) std::cerr << "Impossible d'enregistrer l'apprentissage dans " << dataPath << "\n";
+  };
+  bool menuButtonHover = false;
+  double hoverAge = 1e9;
 
   // Son : dans le casque quand on diffuse (+ PC avec --pc-sound), sinon sur le PC.
   NullAudioOutput silent;
@@ -226,6 +294,16 @@ int main(int argc, char* argv[]) {
   std::signal(SIGINT, onStopSignal);
   std::signal(SIGTERM, onStopSignal);
 
+  // Recommencer (menu, touches, casque) relance aussi la détection : si le suivi s'était accroché à
+  // autre chose que la feuille, on repart de zéro au lieu d'attendre qu'il la lâche.
+  int lastAcquisition = tracker.acquisitions();
+  int sentLevel = 0;
+  double levelSentAt = 0.0;
+  auto restartLevel = [&](int level) {
+    tracker.reset();
+    game.startLevel(level);
+  };
+
   while (!gStop) {
     if (!haveFrame && !in.read(frame)) break;
     haveFrame = false;
@@ -252,17 +330,27 @@ int main(int argc, char* argv[]) {
       std::cout << (worldTilt ? "Inclinaison : orientation du casque utilisee (la tete peut bouger)\n"
                               : "Inclinaison : relative a la camera (pas d'orientation du casque)\n");
     }
-    if (havePose && game.phase() == GamePhase::Ready) tilt.calibrate(tiltRvec);
+    // Feuille retrouvée après l'avoir perdue (ou autre chose accroché puis lâché) : la partie se
+    // fige 2 s et on recalibre « à plat », au lieu de jouer avec l'ancienne calibration.
+    if (tracker.acquisitions() != lastAcquisition) {
+      lastAcquisition = tracker.acquisitions();
+      game.holdForRecalibration();
+    }
+    if (havePose && game.calibrating()) tilt.calibrate(tiltRvec);
     Vec2 accel = havePose ? invert * tilt.accel(tiltRvec, game.physics().gravity) : Vec2(0, 0);
     if (!menu.isOpen()) {  // menu ouvert : la partie est figée
       game.update(dt, accel, havePose);
       std::vector<GameEvent> events = game.takeEvents();
-      for (const GameEvent& e : events)
-        // Dans le casque, pas de clavier pour fermer le menu : le niveau recommence tout seul.
+      for (const GameEvent& e : events) {
+        if (e.kind == GameEvent::Kind::LevelStart) prepareLevel(e.level);
+        // Dans le casque, le niveau recommence tout seul (le menu reste sur le bouton MENU).
         if (e.kind == GameEvent::Kind::Lost && !server) {
           menu.open(true);
           menuTitle = "PERDU : " + game.lostReason();
         }
+      }
+      RunRecord run;
+      if (game.takeFinishedRun(run)) learnFrom(run);
       if (!muted) sounds.handle(events, clock);
     } else if (!muted) {
       sounds.handle({}, clock);  // la réplique de défaite continue pendant le menu
@@ -275,32 +363,61 @@ int main(int argc, char* argv[]) {
     }
     renderer.drawHud(view, game, havePose, accel);
     if (menu.isOpen()) menu.draw(view, menuTitle);
+    else if (server) GameRenderer::drawMenuButton(view, menuButtonHover);
     cv::imshow(window, view);
-    if (server) server->publish(view);
+    if (server) {
+      server->publish(view);
+      // Le niveau, pour le monde virtuel autour du joueur dans le casque. Répété toutes les 2 s :
+      // une page qui arrive (ou se recharge) l'apprend vite.
+      if (game.level() != sentLevel || clock - levelSentAt > 2.0) {
+        server->sendEvent("level " + std::to_string(game.level()));
+        sentLevel = game.level();
+        levelSentAt = clock;
+      }
+    }
 
     const int keyEx = cv::waitKeyEx(delay);
-    // Commandes du casque (gestes envoyés par la page) : recommencer au niveau 1.
+    // Commandes du casque : la page envoie où pointe la main (ou la manette) dans l'image, et
+    // les pincements (ou gâchettes) comme des clics.
+    PauseMenu::Action headAction = PauseMenu::Action::None;
+    hoverAge += dt;
     if (server)
-      for (const std::string& c : server->takeCommands())
+      for (const std::string& c : server->takeCommands()) {
+        cv::Point p;
         if (c == "restart") {
           menu.close();
-          game.startLevel(1);
+          restartLevel(1);
           std::cout << "Casque : on recommence au niveau 1\n";
+        } else if (MjpegServer::parsePointCommand(c, "hover", p)) {
+          hoverAge = 0.0;
+          menuButtonHover = GameRenderer::menuButton(view.size()).contains(p);
+          menu.onMouse(cv::EVENT_MOUSEMOVE, p);
+        } else if (MjpegServer::parsePointCommand(c, "click", p)) {
+          if (menu.isOpen()) {
+            headAction = menu.onMouse(cv::EVENT_LBUTTONUP, p);
+          } else if (GameRenderer::menuButton(view.size()).contains(p)) {
+            menuTitle = "PAUSE";
+            menu.open();
+          }
         }
+      }
+    if (hoverAge > 0.4) menuButtonHover = false;  // la main ne vise plus l'image
     PauseMenu::Action action = mouse.take();
+    if (action == PauseMenu::Action::None) action = headAction;
     if (menu.isOpen()) {
       if (action == PauseMenu::Action::None) action = menu.onKey(keyEx);
+      if (const int lvl = PauseMenu::levelOf(action)) restartLevel(lvl);
       switch (action) {
-        case PauseMenu::Action::Restart: game.startLevel(game.level()); break;
-        case PauseMenu::Action::Level1: game.startLevel(1); break;
-        case PauseMenu::Action::Level2: game.startLevel(2); break;
-        case PauseMenu::Action::Level3: game.startLevel(3); break;
+        case PauseMenu::Action::Restart:
+          restartLevel(game.level());
+          std::cout << "Niveau " << game.level() << " recommence (detection de la feuille relancee)\n";
+          break;
         case PauseMenu::Action::Quit: return 0;
         case PauseMenu::Action::Resume:
           // Reprendre après une défaite = recommencer (la partie perdue ne peut pas continuer).
-          if (game.phase() == GamePhase::Lost) game.startLevel(game.level());
+          if (game.phase() == GamePhase::Lost) restartLevel(game.level());
           break;
-        case PauseMenu::Action::None: break;
+        default: break;
       }
       last = std::chrono::steady_clock::now();  // le temps passé dans le menu ne compte pas
       continue;
@@ -318,8 +435,8 @@ int main(int argc, char* argv[]) {
       continue;
     }
     if (key == 'q') break;
-    if (key == ' ') game.startLevel(game.level());
-    if (key >= '1' && key <= '0' + kLevelCount) game.startLevel(key - '0');
+    if (key == ' ') restartLevel(game.level());
+    if (key >= '1' && key <= '0' + kLevelCount) restartLevel(key - '0');
     if (key == 'c' && havePose) tilt.calibrate(tiltRvec);
     if (key == 'i') invert = -invert;
     if (key == 'd') showOutline = !showOutline;

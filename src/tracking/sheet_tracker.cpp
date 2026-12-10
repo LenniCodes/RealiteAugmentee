@@ -45,7 +45,34 @@ bool flowQuad(const cv::Mat& prev, const cv::Mat& cur, const Quad& quad, Quad& o
   return true;
 }
 
+/// Quad agrandi (f > 1) ou réduit (f < 1) autour de son centre, en points entiers.
+std::vector<cv::Point> scaledQuad(const Quad& q, double f) {
+  cv::Point2f c(0, 0);
+  for (const auto& p : q) c += p;
+  c *= 1.0f / float(q.size());
+  std::vector<cv::Point> out;
+  for (const auto& p : q) out.emplace_back(cvRound(c.x + (p.x - c.x) * f), cvRound(c.y + (p.y - c.y) * f));
+  return out;
+}
+
 }  // namespace
+
+bool SheetTracker::looksLikeBlankSheet(const cv::Mat& gray, const Quad& q, double maxStd) {
+  if (q.size() != 4 || gray.empty()) return false;
+  cv::Mat in = cv::Mat::zeros(gray.size(), CV_8U), out = cv::Mat::zeros(gray.size(), CV_8U);
+  // Intérieur sans les bords (les doigts qui tiennent la feuille y sont souvent).
+  cv::fillConvexPoly(in, scaledQuad(q, 0.7), cv::Scalar(255));
+  cv::fillConvexPoly(out, scaledQuad(q, 1.3), cv::Scalar(255));
+  cv::fillConvexPoly(out, scaledQuad(q, 1.08), cv::Scalar(0));
+  if (cv::countNonZero(in) < 100) return false;
+  cv::Scalar mi, sdi;
+  cv::meanStdDev(gray, mi, sdi, in);
+  // Une feuille vierge : uniforme, même avec une ombre ou un dégradé de lumière. Un écran, un
+  // tableau, une fenêtre sur la rue ont du contenu.
+  if (sdi[0] > maxStd) return false;
+  if (cv::countNonZero(out) < 100) return true;  // pourtour hors de l'image : on ne peut pas comparer
+  return mi[0] > cv::mean(gray, out)[0] + 10.0;
+}
 
 SheetTracker::SheetTracker(const CameraParams& cam, const TrackerParams& p)
     : cam_(cam), params_(p), detector_(cam, p) {
@@ -64,6 +91,8 @@ void SheetTracker::reset() {
   rvec_.release();
   tvec_.release();
   reprojErr_ = 1e9;
+  pending_.clear();
+  pendingCount_ = 0;
 }
 
 bool SheetTracker::process(const cv::Mat& frame, double dt) {
@@ -97,11 +126,17 @@ bool SheetTracker::process(const cv::Mat& frame, double dt) {
     sinceFullScan_ = 0;
     Quad alt;
     const double area = polyArea(det);
-    if (detector_.detect(gray_, Quad(), true, alt) && polyArea(alt) > 1.5 * area &&
-        quadDist(alt, det) > 0.5 * std::sqrt(area)) {
+    // Ce qu'on suit n'est (plus) pas une feuille blanche : on lâche, une vraie feuille ailleurs
+    // dans l'image sera accrochée tout de suite.
+    const bool wrong = !looksLikeBlankSheet(gray_, det, 50.0);
+    if (detector_.detect(gray_, Quad(), true, alt) && quadDist(alt, det) > 0.5 * std::sqrt(area) &&
+        (polyArea(alt) > 1.5 * area || wrong) && looksLikeBlankSheet(gray_, alt)) {
       reset();
       det = alt;
       found = true;
+    } else if (wrong) {
+      reset();
+      found = false;
     }
   }
 
@@ -110,7 +145,19 @@ bool SheetTracker::process(const cv::Mat& frame, double dt) {
   if (found) {
     Quad cand;
     if (state_ == TrackState::Lost) {
-      found = bestA4Order(det, cam_, cand, rv, tv, err) && err < params_.acquireReprojFrac * quadDiag(cand);
+      found = bestA4Order(det, cam_, cand, rv, tv, err) && err < params_.acquireReprojFrac * quadDiag(cand) &&
+              looksLikeBlankSheet(gray_, cand);
+      // Premier accrochage confirmé sur quelques images de suite, au même endroit : un reflet ou
+      // un rectangle entrevu ne lance pas la partie.
+      if (found) {
+        const bool same = pending_.size() == 4 && quadDist(det, pending_) < 0.15 * std::sqrt(polyArea(det));
+        pendingCount_ = same ? pendingCount_ + 1 : 1;
+        pending_ = det;
+        if (pendingCount_ < kConfirmFrames) found = false;
+      } else {
+        pendingCount_ = 0;
+        pending_.clear();
+      }
     } else {
       cand = alignToReference(sortClockwise(det), raw_);
       found = estimatePose(cand, cam_, rv, tv, &err) && err < params_.trackReprojFrac * quadDiag(cand);
@@ -143,13 +190,15 @@ bool SheetTracker::process(const cv::Mat& frame, double dt) {
     }
     reprojErr_ = err;
     if (state_ == TrackState::Lost) {
-      state_ = TrackState::Tracking;
-      coast_ = 0;
-    } else {
-      state_ = TrackState::Tracking;
-      coast_ = 0;
+      ++acquisitions_;
+      pending_.clear();
+      pendingCount_ = 0;
     }
-  } else if (state_ != TrackState::Lost && ++coast_ <= params_.maxCoastFrames) {
+    state_ = TrackState::Tracking;
+    coast_ = 0;
+  } else if (state_ == TrackState::Lost) {
+    // Pas encore confirmé : on garde le candidat en attente (pas de reset()).
+  } else if (++coast_ <= params_.maxCoastFrames) {
     state_ = TrackState::Coasting;
   } else {
     reset();

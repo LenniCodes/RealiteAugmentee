@@ -8,8 +8,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
@@ -47,10 +49,11 @@ MjpegServer::~MjpegServer() {
   }
   frameCv_.notify_all();
   eventsCv_.notify_all();
+  cameraCv_.notify_all();
   if (acceptThread_.joinable()) acceptThread_.join();
   std::lock_guard<std::mutex> lock(workersMutex_);
-  for (std::thread& t : workers_)
-    if (t.joinable()) t.join();
+  for (Worker& w : workers_)
+    if (w.thread.joinable()) w.thread.join();
 }
 
 bool MjpegServer::start() {
@@ -139,7 +142,16 @@ void MjpegServer::pushCommand(const std::string& c) {
   for (char ch : c)
     if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') return;
   std::lock_guard<std::mutex> lock(commandsMutex_);
-  if (commands_.size() < 16) commands_.push_back(c);
+  if (commands_.size() < 64) commands_.push_back(c);
+}
+
+bool MjpegServer::parsePointCommand(const std::string& cmd, const std::string& verb, cv::Point& p) {
+  if (cmd.rfind(verb + "_", 0) != 0) return false;
+  int x = 0, y = 0;
+  char tail = 0;
+  if (std::sscanf(cmd.c_str() + verb.size(), "_%d_%d%c", &x, &y, &tail) != 2) return false;
+  p = {x, y};
+  return true;
 }
 
 std::vector<std::string> MjpegServer::takeCommands() {
@@ -159,8 +171,91 @@ void MjpegServer::acceptLoop() {
     int yes = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));  // pas de retard sur les petits envois
     std::lock_guard<std::mutex> lock(workersMutex_);
-    workers_.emplace_back(&MjpegServer::serve, this, fd);
+    // La page envoie des dizaines de requêtes par seconde (images, orientation) : on rejoint les
+    // connexions terminées, sinon leurs threads (et leur pile) s'accumuleraient.
+    for (auto it = workers_.begin(); it != workers_.end();) {
+      if (it->done->load()) {
+        it->thread.join();
+        it = workers_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    workers_.push_back({std::thread([this, fd, done] {
+                          serve(fd);
+                          *done = true;
+                        }),
+                        done});
   }
+}
+
+bool MjpegServer::parseContentLength(const std::string& headers, size_t& length) {
+  std::string lower(headers);
+  for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+  const size_t at = lower.find("\ncontent-length:");
+  if (at == std::string::npos) return false;
+  const char* p = lower.c_str() + at + 16;
+  while (*p == ' ' || *p == '\t') ++p;
+  if (!std::isdigit(static_cast<unsigned char>(*p))) return false;
+  length = std::strtoull(p, nullptr, 10);
+  return true;
+}
+
+void MjpegServer::pushCameraJpeg(std::vector<unsigned char> jpeg) {
+  {
+    std::lock_guard<std::mutex> lock(cameraMutex_);
+    cameraJpeg_ = std::move(jpeg);
+    cameraId_++;
+  }
+  cameraCv_.notify_all();
+}
+
+bool MjpegServer::waitCameraFrame(cv::Mat& bgr, double timeout) {
+  std::vector<unsigned char> jpeg;
+  {
+    std::unique_lock<std::mutex> lock(cameraMutex_);
+    if (!cameraCv_.wait_for(lock, std::chrono::duration<double>(timeout),
+                            [&] { return !running_ || cameraId_ != cameraTaken_; }) ||
+        cameraId_ == cameraTaken_)
+      return false;
+    cameraTaken_ = cameraId_;
+    jpeg = cameraJpeg_;
+  }
+  cv::Mat img = cv::imdecode(jpeg, cv::IMREAD_COLOR);
+  if (img.empty()) return false;
+  bgr = img;
+  return true;
+}
+
+void MjpegServer::receiveFrame(int fd, const std::string& first) {
+  constexpr size_t kMaxFrame = 8 << 20;
+  std::string received = first;
+  while (received.find("\r\n\r\n") == std::string::npos && received.size() < 16384) {  // en-têtes coupés
+    char more[4096];
+    ssize_t n = ::recv(fd, more, sizeof(more), 0);
+    if (n <= 0) break;
+    received.append(more, size_t(n));
+  }
+  const size_t headerEnd = received.find("\r\n\r\n");
+  size_t length = 0;
+  bool ok = headerEnd != std::string::npos && parseContentLength(received.substr(0, headerEnd + 2), length) &&
+            length > 0 && length <= kMaxFrame;
+  if (ok) {
+    std::vector<unsigned char> body(received.begin() + long(headerEnd + 4), received.end());
+    body.reserve(length);
+    char buf[65536];
+    while (body.size() < length) {
+      ssize_t n = ::recv(fd, buf, std::min(sizeof(buf), length - body.size()), 0);
+      if (n <= 0) break;
+      body.insert(body.end(), buf, buf + n);
+    }
+    ok = body.size() == length;
+    if (ok) pushCameraJpeg(std::move(body));
+  }
+  sendStr(fd, ok ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                 : "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  ::close(fd);
 }
 
 void MjpegServer::serve(int fd) {
@@ -176,6 +271,7 @@ void MjpegServer::serve(int fd) {
   const std::string query = qm == std::string::npos ? "" : path.substr(qm + 1);
   path = path.substr(0, qm);
 
+  if (path == "/frame") return receiveFrame(fd, n > 0 ? std::string(req, size_t(n)) : std::string());
   if (path == "/cmd") {
     if (query.rfind("c=", 0) == 0) pushCommand(query.substr(2, query.find('&') == std::string::npos
                                                                      ? std::string::npos

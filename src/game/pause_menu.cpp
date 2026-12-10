@@ -12,9 +12,23 @@ bool isEnter(int k) { return k == 13 || k == 10 || k == 65293 || k == 65421 || k
 }  // namespace
 
 PauseMenu::PauseMenu()
-    : items_{{"Reprendre", Action::Resume},       {"Recommencer le niveau", Action::Restart},
-             {"Niveau 1", Action::Level1},        {"Niveau 2", Action::Level2},
-             {"Niveau 3", Action::Level3},        {"Quitter", Action::Quit}} {}
+    : items_{{"Reprendre", Action::Resume, 0}, {"Recommencer le niveau", Action::Restart, 1},
+             {"Niveau 1", Action::Level1, 2},  {"Niveau 2", Action::Level2, 2},
+             {"Niveau 3", Action::Level3, 2},  {"Niveau 4", Action::Level4, 3},
+             {"Niveau 5", Action::Level5, 3},  {"Niveau 6", Action::Level6, 3},
+             {"Quitter", Action::Quit, 4}} {}
+
+int PauseMenu::levelOf(Action a) {
+  switch (a) {
+    case Action::Level1: return 1;
+    case Action::Level2: return 2;
+    case Action::Level3: return 3;
+    case Action::Level4: return 4;
+    case Action::Level5: return 5;
+    case Action::Level6: return 6;
+    default: return 0;
+  }
+}
 
 void PauseMenu::open(bool restartFirst) {
   open_ = true;
@@ -35,7 +49,7 @@ PauseMenu::Action PauseMenu::onKey(int key) {
   else if (isEnter(key)) return choose(selected_);
   else if ((key & 0xFF) == 27 || key == 'p') return choose(0);  // Échap : reprendre
   else if (key == 'r') return choose(1);
-  else if (key >= '1' && key <= '3') return choose(2 + key - '1');
+  else if (key >= '1' && key <= '6') return choose(2 + key - '1');
   else if (key == 'q') return choose(n - 1);
   return Action::None;
 }
@@ -50,12 +64,20 @@ PauseMenu::Action PauseMenu::onMouse(int event, cv::Point p) {
 
 std::vector<cv::Rect> PauseMenu::layout(cv::Size img) const {
   // Proportionnel à la hauteur de l'image : lisible en 640x360 comme en 1280x720.
+  const int rows = items_.back().row + 1;
   const int h = std::max(22, img.height / 13), gap = std::max(4, h / 5);
   const int w = std::min(img.width - 20, h * 9);
-  const int total = int(items_.size()) * h + (int(items_.size()) - 1) * gap;
+  const int total = rows * h + (rows - 1) * gap;
   const int x = (img.width - w) / 2, y0 = (img.height - total) / 2 + h / 2;
   std::vector<cv::Rect> r;
-  for (int i = 0; i < int(items_.size()); ++i) r.emplace_back(x, y0 + i * (h + gap), w, h);
+  for (size_t i = 0; i < items_.size(); ++i) {
+    // Boutons de la même ligne côte à côte, de même largeur.
+    int first = int(i), count = 0;
+    while (first > 0 && items_[first - 1].row == items_[i].row) --first;
+    for (const Item& it : items_) count += it.row == items_[i].row;
+    const int k = int(i) - first, cw = (w - (count - 1) * gap) / count;
+    r.emplace_back(x + k * (cw + gap), y0 + items_[i].row * (h + gap), cw, h);
+  }
   return r;
 }
 
@@ -75,9 +97,13 @@ void PauseMenu::draw(cv::Mat& img, const std::string& title) {
   std::vector<cv::Rect> r = layout(img.size());
   const double scale = r[0].height / 40.0;
   const int th = std::max(1, int(scale * 2));
-  auto centered = [&](const std::string& s, cv::Point c, double sc, cv::Scalar color, int t) {
+  auto centered = [&](const std::string& s, cv::Point c, double sc, cv::Scalar color, int t, int maxWidth = 1 << 20) {
     int base = 0;
     cv::Size sz = cv::getTextSize(s, cv::FONT_HERSHEY_DUPLEX, sc, t, &base);
+    if (sz.width > maxWidth) {  // bouton étroit (niveaux) : texte réduit pour tenir
+      sc *= double(maxWidth) / sz.width;
+      sz = cv::getTextSize(s, cv::FONT_HERSHEY_DUPLEX, sc, t, &base);
+    }
     cv::putText(img, s, c + cv::Point(-sz.width / 2, sz.height / 2), cv::FONT_HERSHEY_DUPLEX, sc, color, t, cv::LINE_AA);
   };
 
@@ -86,8 +112,8 @@ void PauseMenu::draw(cv::Mat& img, const std::string& title) {
     const bool sel = i == selected_;
     cv::rectangle(img, r[i], sel ? cv::Scalar(40, 40, 200) : cv::Scalar(60, 60, 60), cv::FILLED);
     cv::rectangle(img, r[i], sel ? cv::Scalar(255, 255, 255) : cv::Scalar(150, 150, 150), sel ? 2 : 1, cv::LINE_AA);
-    centered(items_[i].label, (r[i].tl() + r[i].br()) / 2, scale, cv::Scalar(255, 255, 255), th);
+    centered(items_[i].label, (r[i].tl() + r[i].br()) / 2, scale, cv::Scalar(255, 255, 255), th, r[i].width - 8);
   }
-  const std::string hint = "fleches + Entree, ou clic   -   Echap : reprendre";
+  const std::string hint = "fleches + Entree, clic, ou viser + pincer (casque)   -   Echap : reprendre";
   centered(hint, {img.cols / 2, r.back().br().y + r[0].height}, scale * 0.55, cv::Scalar(200, 200, 200), 1);
 }

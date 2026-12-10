@@ -76,7 +76,14 @@ bool FrameSource::open(const std::string& path, cv::Size camSize) {
   return cap_.open(path);
 }
 
+void FrameSource::open(std::function<bool(cv::Mat&)> next) {
+  close();
+  next_ = std::move(next);
+  live_ = true;
+}
+
 void FrameSource::close() {
+  next_ = nullptr;
   pipe_.reset();
   cap_.release();
   still_.release();
@@ -84,6 +91,7 @@ void FrameSource::close() {
 }
 
 bool FrameSource::read(cv::Mat& frame) {
+  if (next_) return next_(frame);
   if (pipe_) return pipe_->read(frame);
   if (!still_.empty()) {
     frame = still_.clone();
@@ -96,13 +104,14 @@ bool FrameSource::read(cv::Mat& frame) {
 }
 
 cv::Size FrameSource::size() const {
+  if (next_) return {};
   if (pipe_) return pipe_->size();
   if (!still_.empty()) return still_.size();
   return {int(cap_.get(cv::CAP_PROP_FRAME_WIDTH)), int(cap_.get(cv::CAP_PROP_FRAME_HEIGHT))};
 }
 
 double FrameSource::fps() const {
-  if (pipe_) return 0.0;  // flux en direct : on suit l'horloge
+  if (pipe_ || next_) return 0.0;  // flux en direct : on suit l'horloge
   return still_.empty() ? cap_.get(cv::CAP_PROP_FPS) : 0.0;
 }
 

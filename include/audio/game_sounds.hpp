@@ -19,7 +19,8 @@
 ///   larry_bump.wav, larry_crushed.wav, wall_built.wav   -> sinon bruitage synthétisé
 ///   voice_<nom>.wav, ou voice_<nom>_bobby.wav puis voice_<nom>_larry.wav (dialogue joué à la suite),
 ///   pour <nom> = level1, level2, level3 (début du niveau), crushed (Larry écrasé),
-///   lost (défaite), victory (fin du niveau 3)                 -> sinon silence
+///   lost (défaite)                                            -> sinon silence
+/// À la fin du dernier niveau, pas de réplique de victoire : la réplique « Larry écrasé » suffit.
 ///
 /// Les répliques passent l'une après l'autre (jamais deux voix en même temps) ;
 /// le silence au début et à la fin des enregistrements est retiré, et leur volume égalisé.

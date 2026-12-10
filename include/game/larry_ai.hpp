@@ -4,6 +4,7 @@
 #include "game/game_types.hpp"
 
 #include <array>
+#include <functional>
 #include <vector>
 
 // ---------------------------------------------------------------------------------------------
@@ -13,8 +14,11 @@
 /// Plus court chemin de `from` à `to` sur la feuille (A* sur une grille de `cell` mm, 8 voisins).
 /// Une case est bloquée si son centre est à moins de `clearance` mm d'un mur : on cherche donc un
 /// chemin où Bobby passe vraiment. Vide si aucun chemin n'existe.
+/// `costFactor` (facultatif, >= 0,3) : coût d'un mm à cet endroit (1 = normal) ; sert à suivre ce
+/// que les joueurs ont appris (chemins gagnants moins chers, endroits mortels plus chers).
+using CostMap = std::function<double(Vec2)>;
 std::vector<Vec2> findPath(Vec2 from, Vec2 to, const std::vector<Wall>& walls, cv::Size2d sheet, double clearance,
-                           double cell = 5.0);
+                           double cell = 5.0, const CostMap& costFactor = {});
 double pathLength(const std::vector<Vec2>& path);
 
 /// Trajectoire prévue de Bobby pendant `horizon` s, si l'inclinaison actuelle (`accel`) ne change
@@ -40,6 +44,8 @@ struct LarryThoughts {
   double approachAngle = 0.0;    ///< direction (vue de Larry) par où Bobby va arriver
   bool haveAim = false;
   Vec2 aim;                      ///< dernier point visé par une boule de feu
+  bool haveDestination = false;
+  Vec2 destination;              ///< où Larry se rend (niveaux 5 et 6)
 };
 
 /// IA de Larry. Quatre idées :
@@ -86,13 +92,33 @@ class LarryAI {
   double attackWeight(double angle) const;
   void forgetAttacks() { attacks_.fill(0.0); }
 
- private:
   static constexpr int kBins = 12;
+  /// Mémoire brute (sauvegardée entre deux sessions : Larry se souvient du joueur).
+  const std::array<double, kBins>& attacks() const { return attacks_; }
+  void setAttacks(const std::array<double, kBins>& a) { attacks_ = a; }
+  /// Habitudes des joueurs apprises sur les parties passées (coût d'un endroit, 1 = normal) :
+  /// Larry s'en sert pour prévoir par où Bobby va passer, et y poser ses barricades.
+  void setRouteCost(CostMap c) { routeCost_ = std::move(c); }
+
+  // --- Déplacement (niveaux 5 et 6)
+  /// Où est Larry (origine au départ). Toutes les décisions se font autour de ce point.
+  void setPosition(Vec2 p) { home_ = p; }
+  void clearDestination() { thoughts_.haveDestination = false; }
+  Vec2 position() const { return home_; }
+  /// Endroit où Larry a intérêt à aller : le plus « cher » à atteindre pour Bobby d'après les
+  /// habitudes apprises des joueurs (chemins gagnants bon marché, pièges chers), loin des
+  /// directions d'attaque favorites du joueur, sans trop s'éloigner d'où il est.
+  /// Son hexagone ne doit toucher ni les `barricades` ni l'enceinte (`borders`).
+  Vec2 chooseDestination(const Ball& ball, const std::vector<Wall>& barricades, const std::vector<Wall>& borders);
+
+ private:
   PhysicsParams params_;
   cv::Size2d sheet_;
+  Vec2 home_{0, 0};
   double skill_ = 0.0;
   std::array<double, kBins> attacks_{};
   double pathTimer_ = 0.0;
+  CostMap routeCost_;
   LarryThoughts thoughts_;
 };
 

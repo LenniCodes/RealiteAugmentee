@@ -21,6 +21,7 @@
   <button id="restart" style="background:#444">Recommencer au niveau 1</button>
   <div id="status"></div>
 </div>
+<script src="world.js"></script>
 <script>
 'use strict';
 // Bobby the evil ball, côté casque :
@@ -87,6 +88,60 @@ function drawFlat() {
   flatCtx.drawImage(frame, (w - frame.width * s) / 2, (h - frame.height * s) / 2, frame.width * s, frame.height * s);
 }
 
+// ---------- Caméra du casque : filmée ici et envoyée au jeu (POST /frame) ----------
+// En immersif, le casque coupe la caméra des applis en arrière-plan (DroidCam) ; la page, elle,
+// reste au premier plan. On prend une caméra « facing back » (celles qui filment devant soi ; la
+// « front » est la caméra virtuelle de l'avatar), en 640x480 : c'est ce que le suivi attend.
+const CAM_W = 640, CAM_H = 480, CAM_INTERVAL = 30;  // ms entre deux envois (~30 images/s au plus)
+let camVideo = null, camCanvas = null, camCtx = null, camBusy = false, camLast = 0, camSent = 0, camError = '';
+
+async function startCamera() {
+  try {
+    // Une première demande sans choix de caméra : sans permission, les noms des caméras sont vides.
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    let back = devices.filter((d) => d.kind === 'videoinput' && /back/i.test(d.label));
+    if (!back.length) {
+      (await navigator.mediaDevices.getUserMedia({ video: true })).getTracks().forEach((t) => t.stop());
+      back = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && /back/i.test(d.label));
+    }
+    back.sort((a, b) => a.label.localeCompare(b.label));  // "camera 1" avant "camera 2" : toujours la même
+    const video = back.length ? { deviceId: { exact: back[0].deviceId } } : { facingMode: 'environment' };
+    Object.assign(video, { width: { ideal: CAM_W }, height: { ideal: CAM_H }, frameRate: { ideal: 30 } });
+    const stream = await navigator.mediaDevices.getUserMedia({ video });
+    camVideo = document.createElement('video');
+    camVideo.muted = true; camVideo.playsInline = true; camVideo.srcObject = stream;
+    // Dans la page (invisible) : une vidéo hors de la page peut être mise en pause par le navigateur.
+    camVideo.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(camVideo);
+    await camVideo.play();
+    camCanvas = document.createElement('canvas');
+    camCanvas.width = CAM_W; camCanvas.height = CAM_H;
+    camCtx = camCanvas.getContext('2d');
+    camError = '';
+    setInterval(sendCameraFrame, 10);
+  } catch (e) {
+    camError = e.name + ' : ' + e.message;
+    status('Caméra du casque indisponible (' + camError + '). Autorise la caméra pour cette page.');
+  }
+}
+
+// Appelée souvent (minuterie + boucle WebXR) : une seule image en route à la fois, la plus récente.
+function sendCameraFrame() {
+  if (!camCtx || camBusy || camVideo.readyState < 2) return;
+  const now = performance.now();
+  if (now - camLast < CAM_INTERVAL) return;
+  camLast = now;
+  camBusy = true;
+  camCtx.drawImage(camVideo, 0, 0, CAM_W, CAM_H);
+  camCanvas.toBlob((blob) => {
+    if (!blob) { camBusy = false; return; }
+    fetch('/frame', { method: 'POST', body: blob, cache: 'no-store' })
+      .then(() => { camSent++; })
+      .catch(() => {})
+      .finally(() => { camBusy = false; });
+  }, 'image/jpeg', 0.8);
+}
+
 // ---------- Son : les sons du jeu, joués ici ----------
 let audio = null;
 const buffers = new Map(), playing = new Set();
@@ -124,12 +179,16 @@ function listenEvents() {
     const p = m.data.split(' ');
     if (p[0] === 'play') playSound(Number(p[1]), Number(p[2]));
     else if (p[0] === 'stop') { for (const s of playing) { try { s.stop(); } catch (e) {} } playing.clear(); }
+    else if (p[0] === 'level' && typeof World !== 'undefined') World.setLevel(Number(p[1]));
   };
 }
 
 // ---------- WebXR : un écran collé au regard ----------
-let xrSession = null, gl = null, prog = null, tex = null, texFrame = -1, vao = null;
-const settings = { hfov: 80, offsetY: 0 };  // champ horizontal de l'image (degrés), décalage vertical (m à 1 m)
+let xrSession = null, gl = null, prog = null, tex = null, texFrame = -1, vao = null, cursorTex = null;
+// Pointeurs (mains ou manettes) : point visé dans l'image du jeu, en pixels de l'image.
+const aims = new Map();
+let lastHoverSent = 0;
+const settings = { hfov: 80, offsetY: 0, world: true };  // world : monde virtuel autour de l'image  // champ horizontal de l'image (degrés), décalage vertical (m à 1 m)
 try { Object.assign(settings, JSON.parse(localStorage.getItem('bobby-xr') || '{}')); } catch (e) {}
 if (!(settings.hfov >= 50)) settings.hfov = 80;  // ancienne taille rétrécie par erreur
 const saveSettings = () => { try { localStorage.setItem('bobby-xr', JSON.stringify(settings)); } catch (e) {} };
@@ -166,6 +225,49 @@ function initGL() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  // Curseur : anneau blanc bordé de noir, transparent au centre.
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g2 = c.getContext('2d');
+  g2.lineWidth = 10; g2.strokeStyle = '#000'; g2.beginPath(); g2.arc(32, 32, 22, 0, 2 * Math.PI); g2.stroke();
+  g2.lineWidth = 6; g2.strokeStyle = '#fff'; g2.beginPath(); g2.arc(32, 32, 22, 0, 2 * Math.PI); g2.stroke();
+  cursorTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, cursorTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+}
+
+// v tourné par le quaternion q (x, y, z, w).
+function rotate(q, v) {
+  const tx = 2 * (q.y * v[2] - q.z * v[1]), ty = 2 * (q.z * v[0] - q.x * v[2]), tz = 2 * (q.x * v[1] - q.y * v[0]);
+  return [v[0] + q.w * tx + (q.y * tz - q.z * ty), v[1] + q.w * ty + (q.z * tx - q.x * tz), v[2] + q.w * tz + (q.x * ty - q.y * tx)];
+}
+
+// Où chaque main / manette vise l'image (plan z = -1 du repère de la tête, là où elle est affichée).
+function updateAims(xrFrame, rect) {
+  const session = xrFrame.session;
+  aims.clear();
+  for (const src of session.inputSources) {
+    if (!src.targetRaySpace) continue;
+    const rp = xrFrame.getPose(src.targetRaySpace, xrSession.viewerSpace);
+    if (!rp) continue;
+    const o = rp.transform.position, d = rotate(rp.transform.orientation, [0, 0, -1]);
+    if (d[2] > -1e-3) continue;
+    const t = (-1 - o.z) / d[2];
+    if (t <= 0) continue;
+    const x = o.x + t * d[0], y = o.y + t * d[1];
+    const u = (x - rect.x) / rect.w, v = (rect.y + rect.h - y) / rect.h;
+    if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+    aims.set(src, { x, y, px: Math.round(u * frame.width), py: Math.round(v * frame.height) });
+  }
+  // Le jeu surligne ce qui est visé (bouton MENU, boutons du menu) : ~10 fois/s.
+  const now = performance.now();
+  const first = aims.values().next().value;
+  if (first && now - lastHoverSent > 100) {
+    lastHoverSent = now;
+    fetch(`/cmd?c=hover_${first.px}_${first.py}`, { cache: 'no-store' }).catch(() => {});
+  }
 }
 
 function readSticks(session, dt) {
@@ -204,13 +306,23 @@ function onXRFrame(t, xrFrame) {
   session.requestAnimationFrame(onXRFrame);
   const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
   lastT = t;
+  sendCameraFrame();  // les minuteries de la page peuvent ralentir en immersif
   readSticks(session, dt);
   const pose = xrFrame.getViewerPose(xrSession.refSpace);
   if (pose) sendHeadPose(t, pose);
   const layer = session.renderState.baseLayer;
   gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-  gl.clearColor(0, 0, 0, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT);
+  // Monde virtuel tout autour (sol posé au vrai sol si le casque le connaît), puis l'image du jeu.
+  const worldPose = settings.world && typeof World !== 'undefined'
+    ? xrFrame.getViewerPose(xrSession.floorSpace || xrSession.refSpace) : null;
+  if (worldPose) World.prepare(); else gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (worldPose)
+    worldPose.views.forEach((view) => {
+      const vp = layer.getViewport(view);
+      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      World.draw(view.projectionMatrix, view.transform.inverse.matrix, t / 1000, xrSession.floorSpace ? 0 : -1.6);
+    });
   if (!pose || !frame) return;
   if (texFrame !== frameId) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -221,12 +333,26 @@ function onXRFrame(t, xrFrame) {
   const w = 2 * Math.tan(settings.hfov * Math.PI / 360), h = w * frame.height / frame.width;
   gl.useProgram(prog);
   gl.bindVertexArray(vao);
-  gl.uniform4f(gl.getUniformLocation(prog, 'rect'), -w / 2, -h / 2 + settings.offsetY, w, h);
+  const rect = { x: -w / 2, y: -h / 2 + settings.offsetY, w, h };
+  updateAims(xrFrame, rect);
+  const cs = 0.035;  // taille du curseur (m à 1 m)
   for (const view of pose.views) {
     const vp = layer.getViewport(view);
     gl.viewport(vp.x, vp.y, vp.width, vp.height);
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'proj'), false, view.projectionMatrix);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform4f(gl.getUniformLocation(prog, 'rect'), rect.x, rect.y, rect.w, rect.h);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (aims.size) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindTexture(gl.TEXTURE_2D, cursorTex);
+      for (const a of aims.values()) {
+        gl.uniform4f(gl.getUniformLocation(prog, 'rect'), a.x - cs / 2, a.y - cs / 2, cs, cs);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      gl.disable(gl.BLEND);
+    }
   }
 }
 
@@ -238,7 +364,6 @@ async function enterXR() {
   if (!audio) {
     audio = new (window.AudioContext || window.webkitAudioContext)();
     loadSounds();
-    listenEvents();
   }
   await audio.resume();
   if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))) {
@@ -247,20 +372,23 @@ async function enterXR() {
     $('ui').style.display = 'none';
     return;
   }
-  if (!gl) initGL();
-  const session = await navigator.xr.requestSession('immersive-vr');
+  if (!gl) { initGL(); if (typeof World !== 'undefined') World.init(gl); }
+  const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
   xrSession = session;
   session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
   // 'local' : repère fixe dans la pièce, Y vertical (l'écran reste collé au regard : on ignore la
   // position de la tête au rendu). Repli sur 'viewer' (sans orientation de la tête) sinon.
   session.refSpace = await session.requestReferenceSpace('local').catch(() => session.requestReferenceSpace('viewer'));
   xrSession.refSpace = session.refSpace;
+  // Monde virtuel : posé sur le vrai sol si le casque le connaît (sinon 1,6 m sous les yeux).
+  xrSession.floorSpace = await session.requestReferenceSpace('local-floor').catch(() => null);
   session.addEventListener('end', () => { xrSession = null; $('ui').style.display = 'flex'; drawFlat(); });
-  // Double pincement (mains) ou double gâchette (manettes) en moins de 0,6 s : niveau 1.
-  let lastSelect = 0;
-  session.addEventListener('select', () => {
-    const now = performance.now();
-    if (now - lastSelect < 600) { restartGame(); lastSelect = 0; } else { lastSelect = now; }
+  // Pincement (mains) ou gâchette (manettes) = clic là où on vise : bouton MENU, boutons du menu.
+  session.viewerSpace = await session.requestReferenceSpace('viewer');
+  xrSession.viewerSpace = session.viewerSpace;
+  session.addEventListener('select', (e) => {
+    const a = aims.get(e.inputSource);
+    if (a) fetch(`/cmd?c=click_${a.px}_${a.py}`, { cache: 'no-store' }).catch(() => {});
   });
   $('ui').style.display = 'none';
   session.requestAnimationFrame(onXRFrame);
@@ -272,7 +400,10 @@ $('restart').addEventListener('click', () => { restartGame(); status('Niveau 1 r
 window.bobby = {
   enterXR,
   state: () => ({ xr: !!xrSession, frames: frameId, texFrame, sounds: buffers.size,
-                  audio: audio && audio.state, settings, glError: gl && gl.getError() }),
+                  camera: camVideo ? `${camVideo.videoWidth}x${camVideo.videoHeight}` : camError || 'off', camSent,
+                  audio: audio && audio.state, settings, glError: gl && gl.getError(),
+                  world: typeof World !== 'undefined' ? World.state() : 'absent', floor: !!(xrSession && xrSession.floorSpace) }),
+  setWorld: (on) => { settings.world = !!on; saveSettings(); },
   exitXR: () => xrSession && xrSession.end(),
   restart: restartGame,
 };
@@ -282,10 +413,13 @@ addEventListener('resize', drawFlat);
   const xr = navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false);
   $('go').disabled = false;
   $('go').textContent = xr ? 'Jouer dans le casque' : 'Jouer (plein écran)';
-  status(xr ? 'Image collée au regard + son du jeu. Double pincement des doigts (ou double gâchette) : '
-              + 'recommencer au niveau 1. Gâchette latérale + stick : taille (droit) et hauteur (gauche) de l\'image.' : '');
+  status(xr ? 'Image collée au regard + son du jeu. Pour le menu : vise le bouton MENU avec la main '
+              + '(ou la manette) et pince les doigts (ou gâchette). Gâchette latérale + stick : taille (droit) et hauteur (gauche) de l\'image.' : '');
 })();
 videoLoop();
+listenEvents();  // sons (une fois le son activé) et niveau en cours (monde virtuel)
+// Le jeu lancé avec la source "casque" attend la caméra de cette page (?cam=0 pour ne pas filmer).
+if (new URLSearchParams(location.search).get('cam') !== '0' && navigator.mediaDevices) startCamera();
 </script>
 </body>
 </html>

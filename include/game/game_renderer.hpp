@@ -25,9 +25,22 @@ class GameRenderer {
   void setShowThoughts(bool on) { showThoughts_ = on; }
   bool showThoughts() const { return showThoughts_; }
 
+  /// Chemin conseillé (pointillés), montré avant le début du niveau. `games` : nombre de parties
+  /// dont il a été appris (0 = simple plus court chemin).
+  void setGuide(std::vector<Vec2> path, int games) {
+    guide_ = std::move(path);
+    guideGames_ = games;
+  }
+
+  /// Bouton « MENU » (pour le casque : on le vise avec la main ou la manette et on pince).
+  static cv::Rect menuButton(cv::Size img);
+  static void drawMenuButton(cv::Mat& img, bool hover);
+
  private:
   cv::Mat bobby_;  ///< sprite BGRA
   bool showThoughts_ = false;
+  std::vector<Vec2> guide_;
+  int guideGames_ = 0;
 };
 
 #endif

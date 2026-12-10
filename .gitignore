@@ -9,3 +9,5 @@ CMakeLists.txt
 
 #captures d'ecran du mode webcam (touche s)
 captures/
+# Parties enregistrees (apprentissage du chemin conseille et de Larry)
+data/

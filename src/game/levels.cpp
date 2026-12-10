@@ -23,7 +23,7 @@ LevelConfig levelConfig(int level) {
       c.maxBarricades = 2;
       c.barricadePeriod = 6.0;
       break;
-    default:  // 3 : + murs à pics et boules de feu lancées là où Bobby va passer
+    default:  // 3 : + murs à pics
       c.buildPeriod = 7.0;
       c.reactRadius = 78.0;
       c.reactCooldown = 3.0;
@@ -31,9 +31,24 @@ LevelConfig levelConfig(int level) {
       c.spikedChance = 0.35;
       c.maxBarricades = 2;
       c.barricadePeriod = 6.0;
-      c.fireballPeriod = 3.5;
-      c.fireballSpeed = 170.0;
+      // 4 : + boules de feu lancées là où Bobby va passer
+      if (c.number >= 4) {
+        c.fireballPeriod = 3.5;
+        c.fireballSpeed = 170.0;
+      }
+      // 5 : + Larry se déplace (avec ses murs) vers l'endroit le plus dur à atteindre pour ce
+      // joueur, d'après ses parties passées. Un peu moins de boules de feu pour compenser.
+      if (c.number >= 5) {
+        c.larrySpeed = 18.0;
+        c.fireballPeriod = 4.0;
+      }
+      // 6 : + enceinte à pics, sauf autour du coin de départ
+      if (c.number >= 6) c.spikedBorders = true;
       break;
   }
+  // Larry construit ses murs 10 % plus vite que les valeurs ci-dessus (murs réguliers et réflexes).
+  constexpr double kWallSpeedup = 1.10;
+  c.buildPeriod /= kWallSpeedup;
+  c.reactCooldown /= kWallSpeedup;
   return c;
 }

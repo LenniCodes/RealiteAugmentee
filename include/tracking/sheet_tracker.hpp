@@ -24,6 +24,14 @@ class SheetTracker {
   double reprojErr() const { return reprojErr_; }
   const cv::Rect& searchRoi() const { return detector_.searchRoi(); }
   const cv::Mat& debugMask() const { return detector_.debugMask(); }
+  /// Nombre d'accrochages depuis le début (la feuille est trouvée après avoir été perdue) : quand il
+  /// change, la pose vient peut-être d'un autre objet, le jeu doit recalibrer « à plat ».
+  int acquisitions() const { return acquisitions_; }
+
+  /// Une feuille blanche : intérieur clair et uniforme, nettement plus clair que son pourtour.
+  /// Rejette les rectangles du décor de forme A4 (fenêtre, écran, tableau, porte).
+  /// `maxStd` : écart-type max du gris à l'intérieur (plus tolérant une fois la feuille suivie).
+  static bool looksLikeBlankSheet(const cv::Mat& gray, const Quad& q, double maxStd = 38.0);
 
  private:
   CameraParams cam_;
@@ -41,6 +49,10 @@ class SheetTracker {
   int coast_ = 0;
   int sinceFullScan_ = 0;  ///< images depuis la dernière recherche plein cadre
   double reprojErr_ = 1e9;
+  int acquisitions_ = 0;
+  Quad pending_;        ///< candidat d'accrochage, à confirmer sur plusieurs images
+  int pendingCount_ = 0;
+  static constexpr int kConfirmFrames = 3;
 };
 
 #endif

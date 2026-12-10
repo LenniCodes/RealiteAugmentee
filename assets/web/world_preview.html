@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Bobby : aperçu des mondes</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font: 14px system-ui, sans-serif; color: #fff; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #info { position: fixed; left: 10px; top: 8px; text-shadow: 0 0 3px #000; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info"></div>
+<script src="world.js"></script>
+<script>
+'use strict';
+// Aperçu du monde virtuel sur PC (sans casque) : touches 1 à 6 = niveau, glisser = regarder,
+// sans rien toucher la vue tourne doucement. ?level=N&yaw=deg&pitch=deg pour une vue précise.
+const q = new URLSearchParams(location.search);
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: true });
+World.init(gl);
+let level = Number(q.get('level') || 1), yaw = Number(q.get('yaw') || 0) * Math.PI / 180, pitch = Number(q.get('pitch') || 5) * Math.PI / 180;
+let auto = !q.has('yaw'), drag = null;
+World.setLevel(level);
+addEventListener('keydown', (e) => { if (e.key >= '1' && e.key <= '6') { level = Number(e.key); World.setLevel(level); } });
+canvas.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; auto = false; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  yaw -= (e.clientX - drag[0]) * 0.005;
+  pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.clientY - drag[1]) * 0.005));
+  drag = [e.clientX, e.clientY];
+});
+
+function perspective(fovY, aspect, near, far) {
+  const f = 1 / Math.tan(fovY / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+// Vue d'un œil à 1,6 m, tourné de yaw (autour de y) puis pitch (vers le haut).
+function viewMatrix(yaw, pitch) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const f = [-sy * cp, sp, -cy * cp];          // direction du regard
+  const r = [cy, 0, -sy];                      // droite
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  const e = [0, 1.6, 0];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return new Float32Array([r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, e), -dot(u, e), dot(f, e), 1]);
+}
+
+let last = performance.now();
+function frame(t) {
+  requestAnimationFrame(frame);
+  const dt = (t - last) / 1000;
+  last = t;
+  if (auto) yaw += dt * 0.15;
+  const w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  World.prepare();
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  World.draw(perspective(1.2, w / h, 0.05, 1000), viewMatrix(yaw, pitch), t / 1000, 0);
+  const s = World.state();
+  document.getElementById('info').textContent =
+    `Niveau ${level} : ${s.theme} (${s.triangles} triangles) - touches 1 à 6, glisser pour regarder`;
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

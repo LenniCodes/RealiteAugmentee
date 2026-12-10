@@ -9,7 +9,6 @@ $lines = [ordered]@{
   "voice_level2"  = "Niveau deux. Attention, Larry a découvert les trampolines."
   "voice_level3"  = "Niveau trois. Des murs à pics... et Evil Larry veut sa revanche. Bonne chance."
   "voice_lost"    = "Raté ! On recommence."
-  "voice_victory" = "Larry est écrasé pour de bon. Bobby triomphe !"
 }
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null

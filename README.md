@@ -134,13 +134,30 @@ cd build && ./BobbyGame                 # webcam 0 (même repli 640x360 que Cour
 
 | Niveau | Contenu |
 |---|---|
-| 1 | Larry, Bobby, un mur toutes les 10 s (plus un mur « réflexe » quand Bobby fonce sur lui) et une **barricade** sur le chemin de Bobby |
+| 1 | Larry, Bobby, un mur toutes les 9 s (plus un mur « réflexe » quand Bobby fonce sur lui) et une **barricade** sur le chemin de Bobby |
 | 2 | + murs **trampoline** (bleus) : renvoient Bobby plus vite, difficile à contrôler ; 2 barricades |
-| 3 | + murs **à pics** (gris) : mort au contact, et Larry lance des **boules de feu** là où Bobby va passer |
+| 3 | + murs **à pics** : mort au contact. Les pics sortent des **faces** du mur (pas du dessus), pour qu'on les voie bien d'en haut |
+| 4 | + Larry lance des **boules de feu** là où Bobby va passer |
+| 5 | + **Larry se déplace**, lentement, avec ses murs. Il va là où le joueur a le plus de mal à arriver d'après ses parties passées : les endroits que ses chemins gagnants ne desservent pas, derrière les pièges, du côté qu'il attaque le moins. Il ne va ni dans un coin refuge ni contre une barricade, et s'arrête pour se défendre quand Bobby est tout près |
+| 6 | + **enceinte à pics** : tous les bords tuent, sauf autour du coin de départ (le coin refuge en haut à gauche) |
 
 Une **enceinte** (murs bas couleur carton) borde la feuille : Bobby rebondit dessus au lieu de tomber dans le vide. Bobby, Larry et les murs sont petits par rapport à la feuille (Bobby : 16 mm de diamètre) : il y a de la place pour manœuvrer, et pour que Larry barre le chemin.
 
 **Perdu si** Bobby touche un mur à pics, prend une boule de feu, ou si Larry a construit **6 murs** : il est alors enfermé et intouchable.
+
+**Coins à l'abri.** Les 4 coins de la feuille (quarts de disque verts, 50 mm de rayon) sont des refuges : une boule de feu s'y éteint sans faire de dégât, Larry n'y tire pas et n'y pose pas de barricade.
+
+**Chemin conseillé.** Pendant le compte à rebours, un chemin en pointillés blancs part de Bobby et va jusqu'à Larry. Au début, c'est le plus court chemin. Ensuite, il est appris sur toutes les parties déjà jouées, gagnées comme perdues (`game/play_learning`). La feuille est découpée en cases de 10 mm. Pour chaque case, on compte les parties passées par là, puis on en déduit son coût :
+- **taux de victoire des parties passées par là**, comparé à celui du niveau. Une case peu visitée reste proche de la moyenne : deux parties ne suffisent pas à juger ;
+- **part des victoires qui y passent** : un chemin gagnant éprouvé attire. Les victoires rapides comptent plus ;
+- **taux de mort par passage** (boule de feu, pics) : un piège repousse ;
+- les coins à l'abri coûtent un peu moins.
+
+Une partie compte une seule fois par case : rester sur place ne rend pas un endroit plus « gagnant » que d'y passer. Les vieilles parties s'effacent peu à peu, chacune compte 5 % de moins à chaque nouvelle partie du niveau. Le chemin suit donc les progrès du joueur et les adaptations de Larry. Le chemin conseillé est un A\* pondéré par ces coûts, calculés séparément pour chaque niveau. Le texte en bas de l'image indique combien de parties ont servi.
+
+Un fichier d'apprentissage de l'ancienne version (qui ne gardait que la fin des victoires) est recopié en `bobby_learning.yml.v1`. Larry garde sa mémoire, mais le terrain est réappris.
+
+**Larry apprend aussi.** Il utilise la même carte des coûts pour deviner par où le joueur va passer, et y place ses barricades. Sa mémoire des directions d'attaque et son estimation du niveau du joueur sont gardées d'une session à l'autre. Tout est enregistré dans `data/bobby_learning.yml` (non versionné). `--data FICHIER` choisit un autre fichier ; supprimer le fichier repart de zéro.
 
 ### L'IA de Larry (`game/larry_ai`)
 
@@ -157,11 +174,13 @@ Larry ne se contente plus de construire face à Bobby : il observe, prévoit et 
 
 Touche `a` : voir ce que pense Larry (trajectoire prévue en orange, chemin A\* en bleu, point visé en croix rouge).
 
-**Menu pause** : `Échap`, `p` ou un clic dans la fenêtre l'ouvrent et figent la partie. On y choisit *Reprendre*, *Recommencer le niveau*, *Niveau 1/2/3* ou *Quitter*, aux flèches + `Entrée` ou à la souris. Il s'ouvre aussi tout seul après une défaite, avec *Recommencer le niveau* présélectionné.
+**Menu pause** : `Échap`, `p` ou un clic dans la fenêtre l'ouvrent et figent la partie. On y choisit *Reprendre*, *Recommencer le niveau*, *Niveau 1* à *6* ou *Quitter*, aux flèches + `Entrée` ou à la souris. Il s'ouvre aussi tout seul après une défaite, avec *Recommencer le niveau* présélectionné, sauf dans le casque. Dans le casque, un bouton **MENU** reste en haut à droite. On le vise avec la main ou la manette (un anneau blanc suit le rayon), puis on **pince** (ou on appuie sur la gâchette) pour l'ouvrir. Les boutons du menu se choisissent de la même façon.
 
-Touches : `q` quitter, `Espace` recommencer le niveau, `1`/`2`/`3` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `a` ce que pense Larry, `r` relancer la détection, `m` couper/remettre le son, `s` capture d'écran.
+**Feuille mal détectée.** Recommencer un niveau (menu, `Espace`, touches `1` à `6`) relance aussi la **détection** de la feuille : si le suivi s'était accroché à autre chose, il repart de zéro. Pour éviter ces faux départs, un premier accrochage doit tenir 3 images de suite et ressembler à une feuille vierge : intérieur clair et uniforme, plus clair que son pourtour (un écran, un tableau, une fenêtre sur la rue sont refusés). En cours de suivi, le jeu vérifie régulièrement que c'est toujours le cas, et lâche sinon. Le compte à rebours repart de zéro si la feuille est perdue. Quand la feuille est retrouvée en pleine partie, tout se fige 2 s (« Feuille retrouvée : tiens-la à plat ») le temps de recalibrer la position « à plat ».
 
-**Son.** Au début de chaque nouveau niveau (pas quand on recommence le même), Bobby puis Larry se lancent une réplique. Il y en a aussi une quand Bobby écrase Larry, quand Larry a raison de Bobby, et pour la victoire. Les répliques passent l'une après l'autre, jamais en même temps. Chaque choc a son bruit, selon le matériau et plus fort si Bobby arrive vite :
+Touches : `q` quitter, `Espace` recommencer le niveau, `1` à `6` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `a` ce que pense Larry, `r` relancer la détection, `m` couper/remettre le son, `s` capture d'écran.
+
+**Son.** Au début de chaque nouveau niveau (pas quand on recommence le même), Bobby puis Larry se lancent une réplique. Il y en a aussi une quand Bobby écrase Larry et quand Larry a raison de Bobby. Pas de réplique de victoire à la fin du niveau 6 : celle de Larry écrasé suffit. Les répliques passent l'une après l'autre, jamais en même temps. Chaque choc a son bruit, selon le matériau et plus fort si Bobby arrive vite :
 
 | Événement | Bruit (`assets/sounds/`) |
 |---|---|
@@ -179,35 +198,38 @@ Les bruitages sont **synthétisés par le code** (`src/audio/synth.cpp`) : il su
 
 | Fichier | Quand |
 |---|---|
-| `voice_level1_bobby.wav` puis `voice_level1_larry.wav` (idem `level2`, `level3`) | début du niveau |
+| `voice_level1_bobby.wav` puis `voice_level1_larry.wav` (idem `level2`, `level3` ; pas de réplique pour les niveaux 4 à 6) | début du niveau |
 | `voice_crushed.wav` | Bobby écrase Larry |
 | `voice_lost.wav` | défaite |
-| `voice_victory.wav` | fin du niveau 3 |
 
 Une réplique d'une seule voix peut aussi s'appeler `voice_<nom>.wav` (elle passe alors avant le dialogue). `tools/make_voices.ps1` crée avec la voix française de Windows celles qui manquent, sans jamais écraser un enregistrement. Le son passe par SDL2 (`sudo apt install libsdl2-dev`, sinon le jeu est muet) ; sous WSL2, WSLg l'envoie aux haut-parleurs de Windows. `./BobbyGame --sound-test` joue tous les sons à la suite, `--mute` lance le jeu sans le son.
 
 **Comment ça marche** (`include/game/`, `src/game/`) :
-- **Repère** : celui de la feuille, en mm (origine au centre, Z vers la caméra). Larry est à l'origine. Tout est modélisé en 3D puis projeté avec la pose de la feuille (`projectPoints`), comme le cube : les objets restent posés sur la feuille.
+- **Repère** : celui de la feuille, en mm (origine au centre, Z vers la caméra). Larry part de l'origine (il se déplace aux niveaux 5 et 6). Tout est modélisé en 3D puis projeté avec la pose de la feuille (`projectPoints`), comme le cube : les objets restent posés sur la feuille.
 - **Gravité** (`TiltGravity`) : on ne connaît pas la vraie verticale (caméra penchée, feuille tenue debout). On mémorise la pose de repos pendant le compte à rebours, et on fait comme si la feuille y était à plat. La gravité « vers le bas » est alors exprimée dans le repère de la feuille courante : `g_feuille = R^T · R_repos · (0, 0, -1)`. Sa composante dans le plan accélère Bobby.
 - **Physique** (`physics.cpp`) : pas fixe de 1/240 s, découplé des images de la caméra. Euler semi-implicite, frottement, collisions cercle / segment épais avec un coefficient de restitution qui dépend du type de mur (0,35 normal, 0,5 enceinte, 1,5 + une impulsion pour le trampoline). La vitesse est volontairement faible pour qu'on garde le contrôle en tenant la feuille à la main : gravité de 1000 mm/s² pour 90°, frottement 1,2/s, plafond 420 mm/s. À 20° d'inclinaison, Bobby plafonne vers 280 mm/s. Tout se règle dans `PhysicsParams` (`include/game/game_types.hpp`).
 - **Algorithme de Larry** (`LarryBuilder`) : les murs sont les 6 côtés d'un hexagone autour de Larry. Chaque nouveau mur va sur le côté libre **le plus en face de Bobby**, jamais sur Bobby lui-même. Larry construit à intervalle régulier, et par réflexe quand Bobby fonce sur lui, avec un temps de recharge par niveau.
 - **Rendu** (`GameRenderer`) : tri du plus loin au plus proche (algorithme du peintre), ombre et taches de sang dessinées à plat sur la feuille. Bobby est un sprite : `assets/bobby.png` (avec transparence) s'il existe, sinon une boule rouge générée par le code (ombrage, reflet, tête de méchant).
-- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 77 règles : inclinaison (dont l'orientation du casque), rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, boules de feu, l'IA de Larry (A*, prévision, tir anticipé, anticipation, mémoire, barricades, matériau, adaptation), pause quand la feuille est perdue, le menu pause (clavier, souris), et le son (événements de la partie, un bruit par matériau, volume selon la vitesse, répliques, lecture/écriture .wav). `Game` ne joue aucun son lui-même : il publie des événements (`takeEvents()`), que `GameSounds` traduit en sons.
+- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 100 règles : inclinaison (dont l'orientation du casque), rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, boules de feu, l'IA de Larry (A*, prévision, tir anticipé, anticipation, mémoire, barricades, matériau, adaptation), coins à l'abri, apprentissage du chemin conseillé et sa sauvegarde, commandes du casque (viser, pincer), images de la caméra du casque reçues par la page (/frame), pause quand la feuille est perdue, le menu pause (clavier, souris), et le son (événements de la partie, un bruit par matériau, volume selon la vitesse, répliques, lecture/écriture .wav). `Game` ne joue aucun son lui-même : il publie des événements (`takeEvents()`), que `GameSounds` traduit en sons.
 
 ### Jouer avec le casque Meta Quest
 
-La caméra du casque filme la feuille, et le casque affiche le jeu en direct dans son navigateur. Tout passe par le câble USB-C, sans Wi-Fi.
+La page du jeu, ouverte dans le navigateur du casque, filme la feuille avec la caméra du casque et envoie les images au jeu. Le casque affiche ensuite le jeu en direct. Tout passe par le câble USB-C, sans Wi-Fi et sans appli à installer dans le casque. Testé sur Quest 3S.
 
-1. Une seule fois : activer le **mode développeur** du casque (appli Meta Horizon sur le téléphone), puis installer `adb` sous Windows (`winget install Genymobile.scrcpy`).
-2. Brancher le casque, accepter « Autoriser le débogage USB » dans le casque, puis ouvrir l'appli **DroidCam** dans le casque.
+1. Une seule fois : activer le **mode développeur** du casque (organisation sur developers.meta.com, puis appli Meta Horizon sur le téléphone, puis redémarrer le casque). Installer ensuite `adb` sous Windows (`winget install Genymobile.scrcpy`).
+2. Brancher le casque et accepter « Autoriser le débogage USB » dans le casque.
 3. Sous Windows : `powershell -ExecutionPolicy Bypass -File tools\quest.ps1`
+4. La première fois, autoriser la **caméra** pour la page dans le casque.
 
 Ce que fait le script :
-- `adb forward tcp:4747` rend la caméra (DroidCam) visible par le PC, sur `127.0.0.1` uniquement.
 - `adb reverse tcp:8090` permet au casque de joindre le jeu à l'adresse `http://localhost:8090`.
-- Il ouvre cette page dans le navigateur du casque, puis lance `BobbyGame droidcam --serve 8090`.
+- Il lance `BobbyGame casque --serve 8090`, puis ouvre la page dans le navigateur du casque quand le jeu répond.
 
-Sous WSL2, Linux ne voit pas le localhost de Windows. Le jeu lit donc le flux avec le `curl.exe` de Windows (source `droidcam`, ou `cmd:<commande>` pour n'importe quel flux MJPEG sur la sortie d'une commande). `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`.
+La page prend une caméra « facing back » du casque, qui filme devant soi. La « front » est la caméra virtuelle de l'avatar. La page l'ouvre en 640x480 avec `getUserMedia` et envoie au jeu environ 30 images JPEG par seconde (`POST /frame`). Le jeu prend toujours la plus récente. Pendant la session immersive, le navigateur reste au premier plan, donc la caméra continue de filmer.
+
+**Monde virtuel.** En immersif, l'image du jeu flotte devant les yeux et un monde virtuel l'entoure : une **prairie** (herbe et fleurs qui ondulent, arbres, collines, nuages) aux niveaux 1 à 3, un **village détruit** (maisons en ruine, feux, fumée, arbres brûlés) aux niveaux 4 et 5, avec le château du boss qui se dresse au loin au niveau 5, et le **château du boss** au niveau 6 (remparts, tours, donjon aux fenêtres allumées, douves et rivières de lave, braises). Le jeu envoie le niveau à la page (événement `level N`) ; le monde est posé sur le vrai sol quand le casque le connaît (`local-floor`). Il est entièrement fabriqué par le code (`assets/web/world.js`, aucun fichier 3D), en un seul tracé par œil. Pour le voir sur PC : ouvrir `assets/web/world_preview.html` via un petit serveur (`python3 -m http.server` dans `assets/web`), touches `1` à `6`, glisser pour regarder. Dans la console du casque, `bobby.setWorld(false)` revient au fond noir.
+
+**Ancienne méthode : `-Source droidcam`.** La caméra est lue par l'appli DroidCam (`adb forward tcp:4747`, flux lu avec le `curl.exe` de Windows, car Linux sous WSL2 ne voit pas le localhost de Windows). Mais le Quest 3S coupe la caméra des applis en arrière-plan dès qu'on passe en immersif, et l'image se fige. Cette méthode reste utile pour jouer dans une fenêtre. La source `cmd:<commande>` lit n'importe quel flux MJPEG sur la sortie d'une commande. `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`.
 
 Dans le casque, le bouton **« Jouer dans le casque »** ouvre une session WebXR immersive. L'image (caméra du casque + jeu) est collée au regard : on baisse la tête vers la feuille et on la voit avec le jeu par-dessus. Le stick droit règle la taille de l'image, le stick gauche sa hauteur. Le son est joué par le casque : la page reçoit les sons à jouer sur `/events`.
 

@@ -16,6 +16,9 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash  # avec pipefail : « | tee » ne cache pas un échec
     steps:
       - uses: actions/checkout@v4
 
@@ -30,10 +33,18 @@ jobs:
         run: brew install cmake pkgconf opencv sdl2
 
       - name: Configurer
-        run: cmake -S . -B build
+        run: cmake -S . -B build 2>&1 | tee journal.txt
       - name: Compiler
-        run: cmake --build build --parallel 4
+        run: cmake --build build --parallel 4 -- -k 2>&1 | tee -a journal.txt  # -k : toutes les erreurs d'un coup
       - name: Tester
-        run: ctest --test-dir build --output-on-failure --verbose
+        run: ctest --test-dir build --output-on-failure --verbose 2>&1 | tee -a journal.txt
       - name: Lanceur du casque (syntaxe)
         run: bash -n tools/quest.sh
+
+      # Visible dans le résumé de l'exécution, sans être connecté à GitHub.
+      - name: Résumé
+        if: always()
+        run: |
+          note() { sed 's/%/%25/g' | awk -v t="$1" '{ m = m $0 "%0A" } END { if (m != "") print "::" t "::" m }'; }
+          grep -E 'ReVA :|rendu OpenGL indisponible|Tous les tests' journal.txt | note notice || true
+          grep -E -A3 'error:|Error |CMake Error|ECHEC|FAILED|Undefined symbols' journal.txt | head -150 | note error || true

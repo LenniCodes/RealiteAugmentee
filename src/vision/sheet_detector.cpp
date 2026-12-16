@@ -1,5 +1,6 @@
 #include "vision/sheet_detector.hpp"
 
+#include "core/cv_geometry.hpp"
 #include "core/quad_utils.hpp"
 #include "geometry/pose_estimator.hpp"
 #include "vision/edge_refiner.hpp"

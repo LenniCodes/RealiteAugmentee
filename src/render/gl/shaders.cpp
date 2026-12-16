@@ -1,5 +1,7 @@
 #include "shaders.hpp"
 
+#include "core/cv_geometry.hpp"
+
 namespace reva::gl::shaders {
 
 namespace {

@@ -13,13 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <opencv2/core/version.hpp>
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
-
+#include "core/cv_geometry.hpp"
 #include "audio/game_sounds.hpp"
 #include "audio/sound.hpp"
 #include "audio/synth.hpp"

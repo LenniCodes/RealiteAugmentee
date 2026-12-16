@@ -1,15 +1,10 @@
 #include "geometry/pose_estimator.hpp"
 
+#include "core/cv_geometry.hpp"
 #include "core/quad_utils.hpp"
 
 #include <algorithm>
 #include <array>
-
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
 
 namespace reva {
 

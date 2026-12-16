@@ -1,5 +1,6 @@
 #include "vision/edge_refiner.hpp"
 
+#include "core/cv_geometry.hpp"
 #include "core/quad_utils.hpp"
 
 #include <cmath>

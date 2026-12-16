@@ -1,15 +1,10 @@
 #include "game/game_renderer.hpp"
 
+#include "core/cv_geometry.hpp"
 #include "game/larry_builder.hpp"
 #include "game/sprites.hpp"
 
 #include <opencv2/imgproc.hpp>
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
-
 #include <algorithm>
 #include <cmath>
 #include <functional>

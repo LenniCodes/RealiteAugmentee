@@ -47,4 +47,4 @@ jobs:
         run: |
           note() { sed 's/%/%25/g' | awk -v t="$1" '{ m = m $0 "%0A" } END { if (m != "") print "::" t "::" m }'; }
           grep -E 'ReVA :|rendu OpenGL indisponible|Tous les tests' journal.txt | note notice || true
-          grep -E -A3 'error:|Error |CMake Error|ECHEC|FAILED|Undefined symbols' journal.txt | head -150 | note error || true
+          grep -E -A3 'error:|CMake Error|ECHEC|FAILED|Undefined symbols|SEGFAULT|Exception' journal.txt | head -150 | cut -c1-220 | note error || true

@@ -1,10 +1,6 @@
 #include "game/tilt.hpp"
 
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
+#include "core/cv_geometry.hpp"
 
 namespace reva {
 

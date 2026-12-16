@@ -12,6 +12,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "core/cv_geometry.hpp"
 #include "core/config.hpp"
 #include "core/errors.hpp"
 #include "io/camera_loader.hpp"

@@ -11,16 +11,11 @@
 #include <string>
 #include <vector>
 
-#include <opencv2/core/version.hpp>
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
+#include "core/cv_geometry.hpp"
 #include "core/errors.hpp"
 #include "geometry/pose_estimator.hpp"
 #include "io/camera_loader.hpp"

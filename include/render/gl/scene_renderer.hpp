@@ -1,6 +1,7 @@
 #ifndef RENDER_GL_SCENE_RENDERER_HPP
 #define RENDER_GL_SCENE_RENDERER_HPP
 
+#include "core/cv_geometry.hpp"
 #include "core/types.hpp"
 #include "render/gl/gl_objects.hpp"
 

@@ -1,5 +1,7 @@
 #include "core/quad_utils.hpp"
 
+#include "core/cv_geometry.hpp"
+
 #include <algorithm>
 #include <cmath>
 

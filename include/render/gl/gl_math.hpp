@@ -9,6 +9,7 @@
 /// - OpenGL : caméra x à droite, y vers le haut, z vers l'arrière (on regarde vers -z) ; NDC
 ///   [-1, 1]^3 ; pixel (0, 0) = coin bas gauche ; matrices rangées colonne par colonne.
 
+#include "core/cv_geometry.hpp"
 #include "core/types.hpp"
 
 #include <array>

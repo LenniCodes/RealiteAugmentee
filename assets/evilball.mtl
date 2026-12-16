@@ -1,5 +1,4 @@
-# Couleurs de bobby.obj. PROVISOIRE : le fichier exporte par Blender n'a pas ete versionne.
-# Le remplacer par l'original (Kd = couleur diffuse, RVB de 0 a 1).
+# Couleurs de bobby.obj (Kd = couleur diffuse, RVB de 0 a 1)
 
 # corps
 newmtl Material.002

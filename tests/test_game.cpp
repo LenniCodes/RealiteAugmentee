@@ -69,7 +69,7 @@ LevelConfig noWalls() {
 }
 
 void testTilt() {
-  cv::Mat r0 = (cv::Mat_<double>(3, 1) << 0.3, -0.2, 0.1);
+  cv::Mat r0 = cv::Mat_<double>({3, 1}, {0.3, -0.2, 0.1});
   TiltGravity tilt;
   tilt.calibrate(r0);
   check(cv::norm(tilt.accel(r0, 1000)) < 1e-6, "inclinaison : pose de repos -> pas d'acceleration");
@@ -78,7 +78,7 @@ void testTilt() {
   cv::Mat R0, Ry, R, r;
   cv::Rodrigues(r0, R0);
   double th = 10 * CV_PI / 180;
-  Ry = (cv::Mat_<double>(3, 3) << std::cos(th), 0, std::sin(th), 0, 1, 0, -std::sin(th), 0, std::cos(th));
+  Ry = cv::Mat_<double>({3, 3}, {std::cos(th), 0, std::sin(th), 0, 1, 0, -std::sin(th), 0, std::cos(th)});
   R = R0 * Ry;
   cv::Rodrigues(R, r);
   Vec2 a = tilt.accel(r, 1000);
@@ -873,9 +873,9 @@ void testWorldKey() {
   // Monde virtuel : hors du terrain l'image envoyée au casque est magenta, le terrain reste intact.
   const Game g;
   CameraParams cam;
-  cam.K = (cv::Mat_<double>(3, 3) << 500, 0, 320, 0, 500, 240, 0, 0, 1);
+  cam.K = cv::Mat_<double>({3, 3}, {500, 0, 320, 0, 500, 240, 0, 0, 1});
   cam.dist = cv::Mat::zeros(1, 5, CV_64F);
-  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 3.14159 * 0.9, 0, 0), tvec = (cv::Mat_<double>(3, 1) << 0, 0, 600);
+  const cv::Mat rvec = cv::Mat_<double>({3, 1}, {3.14159 * 0.9, 0, 0}), tvec = cv::Mat_<double>({3, 1}, {0, 0, 600});
   cv::Mat img(480, 640, CV_8UC3, cv::Scalar(90, 120, 60));
   GameRenderer::keyOutsidePlayArea(img, cam, rvec, tvec, g.sheet());
   std::vector<cv::Point2d> c;
@@ -1047,16 +1047,16 @@ void testMjpegParser() {
 
 CameraParams testCamera(bool distorted) {
   CameraParams cam;
-  cam.K = (cv::Mat_<double>(3, 3) << 520, 0, 318.3, 0, 515, 243.7, 0, 0, 1);
+  cam.K = cv::Mat_<double>({3, 3}, {520, 0, 318.3, 0, 515, 243.7, 0, 0, 1});
   cam.dist = cv::Mat::zeros(1, 5, CV_64F);
-  if (distorted) cam.dist = (cv::Mat_<double>(1, 5) << -0.21, 0.08, 0.0015, -0.001, -0.01);
+  if (distorted) cam.dist = cv::Mat_<double>({1, 5}, {-0.21, 0.08, 0.0015, -0.001, -0.01});
   return cam;
 }
 
 void testGlMath() {
   // Matrices OpenCV -> OpenGL : un point projeté par uProj * uView (puis NDC -> pixel) tombe au
   // même endroit que cv::projectPoints, à une fraction de pixel près.
-  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 2.6, 0.3, -0.2), tvec = (cv::Mat_<double>(3, 1) << 20, -15, 520);
+  const cv::Mat rvec = cv::Mat_<double>({3, 1}, {2.6, 0.3, -0.2}), tvec = cv::Mat_<double>({3, 1}, {20, -15, 520});
   const cv::Size size(640, 480);
   const std::vector<cv::Point3f> pts = {{0, 0, 0}, {148, 105, 0}, {-148, 105, 0}, {-100, -80, 40}, {60, -20, 13}};
   double worstPlain = 0, worstDist = 0;
@@ -1097,7 +1097,7 @@ void testGlRender() {
     return;
   }
   const CameraParams cam = testCamera(true);
-  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 2.9, 0.1, 0.05), tvec = (cv::Mat_<double>(3, 1) << 0, 0, 600);
+  const cv::Mat rvec = cv::Mat_<double>({3, 1}, {2.9, 0.1, 0.05}), tvec = cv::Mat_<double>({3, 1}, {0, 0, 600});
   const cv::Scalar bg(140, 60, 150);  // violet : ne ressemble ni au ciel, ni à l'herbe, ni au bois
   const cv::Mat camera(480, 640, CV_8UC3, bg);
   // Cube rouge de 60 mm posé en (60, 40) sur la feuille.

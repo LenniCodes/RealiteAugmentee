@@ -102,7 +102,7 @@ input_camera.yaml    paramètres intrinsèques fournis (K, distorsion)
 
 Le projet se compile sous **Linux** et **macOS**. Sous **Windows**, il se compile dans WSL2 (voir plus bas).
 
-**1. Installer les dépendances** : CMake, un compilateur C++17, OpenCV 4 et SDL2 (le son, facultatif).
+**1. Installer les dépendances** : CMake, un compilateur C++17, OpenCV (4 ou 5) et SDL2 (le son, facultatif).
 
 ```bash
 # macOS (Homebrew : https://brew.sh ; compilateur : xcode-select --install)

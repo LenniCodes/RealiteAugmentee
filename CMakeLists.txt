@@ -90,6 +90,7 @@ add_library(reva_core STATIC
     src/game/larry_builder.cpp
     src/game/larry_ai.cpp
     src/game/play_learning.cpp
+    src/game/mesh.cpp
     src/game/game.cpp
     src/game/sprites.cpp
     src/game/game_renderer.cpp

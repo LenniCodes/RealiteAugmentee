@@ -506,7 +506,7 @@ OpenCV ne peut pas faire.
 
 - les murs sont des boîtes, avec les pics sur leurs faces ;
 - Larry est fait de cylindres et de sphères ;
-- Bobby est une **sphère texturée** (`makeBobbyTexture`, avec mipmaps) **qui roule vraiment**. Sa rotation est
+- Bobby est un **modèle Blender** (`assets/bobby.obj`, lu par `Mesh::loadObj`) **qui roule vraiment** ; sans ce fichier, c'est une sphère texturée (`makeBobbyTexture`). Sa rotation est
   intégrée à partir du déplacement (axe = Z × déplacement, angle = distance / rayon).
 
 `GameRenderer::drawScene` choisit OpenGL ou OpenCV (touche `g`). **Si OpenGL n'est pas disponible**, la classe
@@ -715,7 +715,7 @@ Le HUD affiche l'état du suivi (TRACKING / COASTING / LOST), le temps de calcul
 
 ## 18. Tests et outils
 
-- **`tests/test_game.cpp`** (`./test_game` ou `ctest`) : 132 vérifications, sans caméra :
+- **`tests/test_game.cpp`** (`./test_game` ou `ctest`) : 135 vérifications, sans caméra :
   - l'inclinaison ;
   - les rebonds et les matériaux ;
   - Larry écrasé ou non ;

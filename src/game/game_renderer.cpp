@@ -2,12 +2,14 @@
 
 #include "core/cv_geometry.hpp"
 #include "game/larry_builder.hpp"
+#include "game/mesh.hpp"
 #include "game/sprites.hpp"
 
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 
 namespace reva {
 
@@ -324,6 +326,74 @@ void drawGuide(cv::Mat& img, const Projector& pj, const std::vector<Vec2>& path,
   }
 }
 
+/// Dessine un modèle Blender (.obj) dont l'origine est posée en `origin` (repère de la feuille, mm, Z vers le haut).
+/// Rendu logiciel : triangles triés du plus loin au plus proche, faces arrière ignorées, ombrage plat.
+void addModel(std::vector<Item>& items, const Projector& pj, const Mesh& mesh, P3 origin, Vec2 lean, double yaw,
+              double scale, double bob) {
+  if (mesh.empty()) return;
+  const double k = 0.5;  // penchement : même loi que addLarry
+  const double cy = std::cos(yaw), sy = std::sin(yaw);
+
+  // 1) Sommets du modèle -> repère de la feuille (échelle, rotation autour de Z, penchement, rebond).
+  std::vector<P3> world;
+  world.reserve(mesh.vertices.size());
+  for (const P3& v : mesh.vertices) {
+    const double x = v.x * scale, y = v.y * scale, z = v.z * scale;
+    const double rx = cy * x - sy * y, ry = sy * x + cy * y;
+    world.emplace_back(origin.x + rx + k * lean[0] * z, origin.y + ry + k * lean[1] * z,
+                       origin.z + z + (z > 1 ? bob : 0.0));
+  }
+
+  // 2) Projection de tous les sommets en un seul appel, profondeur par sommet.
+  const std::vector<cv::Point2f> img2d = pj.project(world);
+  std::vector<double> depth(world.size());
+  for (size_t i = 0; i < world.size(); ++i) depth[i] = pj.depth(world[i]);
+
+  // 3) Triangles visibles, ombrés. Lumière fixe dans le repère de la feuille.
+  struct ShadedTri {
+    double depth;
+    cv::Point p[3];
+    cv::Scalar color;
+  };
+  const P3 light = P3(-0.35, -0.4, 0.85) * (1.0 / std::sqrt(0.35 * 0.35 + 0.4 * 0.4 + 0.85 * 0.85));
+  auto tris = std::make_shared<std::vector<ShadedTri>>();
+  tris->reserve(mesh.tris.size());
+  for (const Mesh::Tri& t : mesh.tris) {
+    const cv::Point2f &a = img2d[t.v[0]], &b = img2d[t.v[1]], &c = img2d[t.v[2]];
+    // Face arrière : en pixels (y vers le bas), une face tournée vers la caméra (sommets anti-horaires
+    // vus de l'extérieur, convention Blender) a une aire signée négative. Si le modèle semble creux ou
+    // disparaît, inverser ce signe : l'export a probablement des normales inversées.
+    const double area2 = double(b.x - a.x) * (c.y - a.y) - double(b.y - a.y) * (c.x - a.x);
+    if (area2 >= 0) continue;
+
+    P3 n = (world[t.v[1]] - world[t.v[0]]).cross(world[t.v[2]] - world[t.v[0]]);
+    const double len = std::sqrt(n.dot(n));
+    if (len < 1e-9) continue;
+    n *= 1.0 / len;
+    const double shade = 0.4 + 0.6 * std::max(0.0, n.dot(light));
+
+    const cv::Scalar base = mesh.materials[t.mat];
+    ShadedTri s;
+    s.depth = (depth[t.v[0]] + depth[t.v[1]] + depth[t.v[2]]) / 3.0;
+    s.p[0] = cv::Point(cvRound(a.x), cvRound(a.y));
+    s.p[1] = cv::Point(cvRound(b.x), cvRound(b.y));
+    s.p[2] = cv::Point(cvRound(c.x), cvRound(c.y));
+    s.color = cv::Scalar(base[0] * shade, base[1] * shade, base[2] * shade);
+    tris->push_back(s);
+  }
+  if (tris->empty()) return;
+  std::sort(tris->begin(), tris->end(), [](const ShadedTri& a, const ShadedTri& b) { return a.depth > b.depth; });
+
+  // Le modèle entier est un seul Item, trié selon la profondeur de son origine parmi les murs et Larry.
+  const double itemDepth = pj.depth(origin);
+  items.push_back({itemDepth, [tris](cv::Mat& img) {
+                     for (const ShadedTri& t : *tris) {
+                       cv::fillConvexPoly(img, t.p, 3, t.color, cv::LINE_8);
+                       cv::polylines(img, std::vector<cv::Point>(t.p, t.p + 3), true, t.color, 1, cv::LINE_AA);  // cache les jointures
+                     }
+                   }});
+}
+
 /// Bobby : ombre sur la feuille + sprite à la position projetée du centre de la boule.
 void addBobby(std::vector<Item>& items, const Projector& pj, const Ball& ball, const cv::Mat& sprite) {
   const P3 center(ball.pos[0], ball.pos[1], ball.radius);
@@ -332,6 +402,26 @@ void addBobby(std::vector<Item>& items, const Projector& pj, const Ball& ball, c
   items.push_back({pj.depth(center), [&sprite, pc, diameter](cv::Mat& img) {
                      blendSprite(img, sprite, pc, diameter);
                    }});
+}
+
+/// Alternative à addBobby : Bobby en modèle Blender (.obj), centré sur le centre de la boule.
+/// L'échelle est automatique : le modèle est ajusté pour que son rayon corresponde à ball.radius.
+/// Le visage (-x) est tourné vers la caméra (`eye`, repère de la feuille).
+void addBobbyModel(std::vector<Item>& items, const Projector& pj, const Mesh& mesh, const Ball& ball, Vec2 eye) {
+  const double r = mesh.boundingRadius();
+  if (r <= 1e-9) return;
+  const double yaw = std::atan2(ball.pos[1] - eye[1], ball.pos[0] - eye[0]);
+  addModel(items, pj, mesh, P3(ball.pos[0], ball.pos[1], ball.radius), Vec2(0, 0), yaw, ball.radius / r, 0.0);
+}
+
+/// Position de la caméra au-dessus de la feuille : C = -R^T t.
+Vec2 cameraOnSheet(const cv::Mat& rvec, const cv::Mat& tvec) {
+  cv::Mat R, t;
+  cv::Rodrigues(rvec, R);
+  R.convertTo(R, CV_64F);
+  tvec.convertTo(t, CV_64F);
+  const cv::Mat c = -R.t() * t.reshape(1, 3);
+  return Vec2(c.at<double>(0), c.at<double>(1));
 }
 
 // ------------------------------------------------------------------ HUD
@@ -371,8 +461,13 @@ void GameRenderer::drawSceneOpenCv(cv::Mat& img, const CameraParams& cam, const 
     addLarry(items, pj, larryPos, game.larryLean(), time, game.buildAnim());
   for (const Wall& w : game.barricades()) addWall(items, pj, w, game.physics());
   for (const Fireball& f : game.fireballs()) addFireball(items, pj, f, time);
-  if (game.phase() != GamePhase::Lost || game.lostReason().find("tombe") == std::string::npos)
-    addBobby(items, pj, ball, bobby_);
+  if (game.phase() != GamePhase::Lost || game.lostReason().find("tombe") == std::string::npos) {
+    // Modèle Blender s'il est chargé, sinon le sprite.
+    if (!bobbyModel_.empty())
+      addBobbyModel(items, pj, bobbyModel_, ball, cameraOnSheet(rvec, tvec));
+    else
+      addBobby(items, pj, ball, bobby_);
+  }
 
   std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth > b.depth; });
   for (const Item& it : items) it.draw(img);

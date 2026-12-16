@@ -64,7 +64,50 @@ struct GlGameScene {
   std::vector<DrawItem> items;
   gl::SheetLayer layer;
 
-  GlGameScene() { bobbyTex = scene.texture(makeBobbyTexture(1024)); }
+  struct Part {
+    const gl::Mesh* mesh;
+    cv::Vec3f color;
+  };
+  std::vector<Part> bobbyParts;  ///< modèle Blender, un maillage par couleur ; vide : boule texturée
+
+  explicit GlGameScene(const Mesh& model) {
+    bobbyTex = scene.texture(makeBobbyTexture(1024));
+    loadBobby(model);
+  }
+
+  /// Envoie le modèle au GPU, ramené au rayon 1. Normales adoucies, sauf aux arêtes vives (> 45°).
+  void loadBobby(const Mesh& model) {
+    const double radius = model.boundingRadius();
+    if (model.empty() || radius <= 1e-9) return;
+    std::vector<cv::Vec3f> faceN;  // longueur proportionnelle à l'aire
+    std::vector<std::vector<int>> around(model.vertices.size());
+    for (size_t i = 0; i < model.tris.size(); ++i) {
+      const Mesh::Tri& t = model.tris[i];
+      const cv::Point3d a = model.vertices[t.v[0]], n = (model.vertices[t.v[1]] - a).cross(model.vertices[t.v[2]] - a);
+      faceN.emplace_back(float(n.x), float(n.y), float(n.z));
+      for (int v : t.v) around[v].push_back(int(i));
+    }
+    for (size_t mat = 0; mat < model.materials.size(); ++mat) {
+      std::vector<gl::Vertex> vertices;
+      std::vector<unsigned> indices;
+      for (size_t i = 0; i < model.tris.size(); ++i) {
+        const float len = float(cv::norm(faceN[i]));
+        if (model.tris[i].mat != int(mat) || len < 1e-12f) continue;
+        for (int v : model.tris[i].v) {
+          cv::Vec3f n(0, 0, 0);
+          for (int f : around[v])
+            if (faceN[f].dot(faceN[i]) > 0.707f * len * float(cv::norm(faceN[f]))) n += faceN[f];
+          n = cv::normalize(n);
+          const cv::Point3d p = model.vertices[v] * (1.0 / radius);
+          indices.push_back(unsigned(vertices.size()));
+          vertices.push_back({float(p.x), float(p.y), float(p.z), n[0], n[1], n[2], 0, 0});
+        }
+      }
+      const cv::Scalar& c = model.materials[mat];
+      if (!indices.empty())
+        bobbyParts.push_back({scene.mesh(vertices, indices), cv::Vec3f(float(c[2]), float(c[1]), float(c[0])) / 255.f});
+    }
+  }
 
   void addWall(const Wall& w, const PhysicsParams& p) {
     const double grow = std::min(1.0, w.age / 0.35);
@@ -201,9 +244,16 @@ struct GlGameScene {
     DrawItem it;
     it.geometry = Geometry::Sphere;
     it.model = at(c) * gl::fromRotation(bobbyRot) * gl::scaling(r, r, r);
-    it.texture = bobbyTex;
     it.material = kPlastic;
-    items.push_back(it);
+    if (bobbyParts.empty()) {
+      it.texture = bobbyTex;
+      items.push_back(it);
+    }
+    for (const Part& part : bobbyParts) {
+      it.mesh = part.mesh;
+      it.color = part.color;
+      items.push_back(it);
+    }
   }
 
   void addFireball(const Fireball& f, double time) {
@@ -318,11 +368,14 @@ void drawFlat(SheetCanvas& c, const Game& game, const std::vector<Vec2>& guide, 
 // ------------------------------------------------------------------ GameRenderer, partie OpenGL
 
 // Constructeur et destructeur ici : GlGameScene y est complet (unique_ptr).
-GameRenderer::GameRenderer(const std::string& assetDir) : bobby_(loadBobbySprite(assetDir)) {}
+GameRenderer::GameRenderer(const std::string& assetDir) : bobby_(loadBobbySprite(assetDir)), bobbyModel_(Mesh::loadObj(assetDir + "/bobby.obj")) {
+  // Dans bobby.obj, le visage est vers +x et le haut vers +y ; dans le jeu, visage -x et haut +z.
+  bobbyModel_.rotate(cv::Matx33d(-1, 0, 0, 0, 0, 1, 0, 1, 0));
+}
 GameRenderer::~GameRenderer() = default;
 
 void GameRenderer::enableOpenGl() {
-  if (!gl_) gl_ = std::make_unique<GlGameScene>();
+  if (!gl_) gl_ = std::make_unique<GlGameScene>(bobbyModel_);
 }
 
 void GameRenderer::disableOpenGl() { gl_.reset(); }

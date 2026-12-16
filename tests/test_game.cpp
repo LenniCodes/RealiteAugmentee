@@ -21,6 +21,7 @@
 #include "core/errors.hpp"
 #include "game/framing.hpp"
 #include "game/game.hpp"
+#include "game/mesh.hpp"
 #include "game/settings.hpp"
 #include "io/camera_loader.hpp"
 #include "render/gl/gl_math.hpp"
@@ -1088,6 +1089,15 @@ void testGlMath() {
   check(gl::toColumnMajor(m)[12] == 7.f && gl::toColumnMajor(m)[3] == 0.f, "matrices OpenGL : transposees (colonne par colonne)");
 }
 
+void testBobbyModel() {
+  const Mesh m = Mesh::loadObj(std::string(config::kDefaultAssets) + "/bobby.obj");
+  bool colored = !m.empty();
+  for (const Mesh::Tri& t : m.tris) colored = colored && t.mat > 0;  // 0 : gris par defaut, .mtl absent
+  check(colored, "modele de Bobby : charge, toutes ses faces ont une couleur du .mtl");
+  check(std::abs(m.boundingRadius() - 1.07) < 0.05, "modele de Bobby : centre sur la boule, rayon ~1");
+  check(Mesh::loadObj("/fichier/absent.obj").empty(), "modele absent -> maillage vide (boule texturee a la place)");
+}
+
 void testGlRender() {
   std::unique_ptr<gl::SceneRenderer> r;
   try {
@@ -1204,6 +1214,7 @@ void testSettings() {
 
 int main() {
   testGlMath();
+  testBobbyModel();
   testGlRender();
   testSettings();
   testFraming();

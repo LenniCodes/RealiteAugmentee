@@ -3,6 +3,7 @@
 
 #include "core/types.hpp"
 #include "game/game.hpp"
+#include "game/mesh.hpp"
 
 #include <memory>
 #include <string>
@@ -77,6 +78,7 @@ class GameRenderer {
   bool showThoughts_ = false;
   std::vector<Vec2> guide_;
   int guideGames_ = 0;
+  Mesh bobbyModel_;  ///< bobby.obj (modèle Blender) ; vide s'il est absent : sprite ou boule texturée
 };
 
 }  // namespace reva

@@ -33,6 +33,7 @@ enum class Shading {
 /// Un objet à dessiner : maillage partagé + matrice de modèle (repère de la feuille, mm).
 struct DrawItem {
   Geometry geometry = Geometry::Box;
+  const Mesh* mesh = nullptr;   ///< maillage chargé (SceneRenderer::mesh), à la place de `geometry`
   Mat4 model = Mat4::eye();
   Shading shading = Shading::Phong;
   Material material;
@@ -83,6 +84,9 @@ class SceneRenderer {
 
   /// Charge une texture (avec mipmaps) dont la durée de vie est celle du rendu.
   const Texture2D* texture(const cv::Mat& img, bool repeat = false);
+
+  /// Envoie un maillage au GPU ; sa durée de vie est celle du rendu.
+  const Mesh* mesh(const std::vector<Vertex>& vertices, const std::vector<unsigned>& indices);
 
   std::string description() const;
   /// Position de la lumière (repère de la feuille, mm).

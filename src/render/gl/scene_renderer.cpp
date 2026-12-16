@@ -21,8 +21,11 @@ struct SceneRenderer::Impl {
   Texture2D wood, decal;
   std::deque<Texture2D> textures;  // textures chargées par l'appelant (adresses stables)
 
-  const Mesh& mesh(Geometry g) const {
-    switch (g) {
+  std::deque<Mesh> meshes;         // maillages chargés par l'appelant
+
+  const Mesh& mesh(const DrawItem& it) const {
+    if (it.mesh) return *it.mesh;
+    switch (it.geometry) {
       case Geometry::Sphere: return sphere;
       case Geometry::Cylinder: return cylinder;
       case Geometry::Spike: return spike;
@@ -71,6 +74,11 @@ const Texture2D* SceneRenderer::texture(const cv::Mat& img, bool repeat) {
   return &impl_->textures.back();
 }
 
+const Mesh* SceneRenderer::mesh(const std::vector<Vertex>& vertices, const std::vector<unsigned>& indices) {
+  impl_->meshes.emplace_back(vertices, indices);
+  return &impl_->meshes.back();
+}
+
 void SceneRenderer::render(const FrameInput& in, const std::vector<DrawItem>& items, const SheetLayer* sheet,
                            cv::Mat& out) {
   Impl& m = *impl_;
@@ -103,7 +111,7 @@ void SceneRenderer::render(const FrameInput& in, const std::vector<DrawItem>& it
     for (const DrawItem& it : items) {
       if (!it.castShadow || it.shading == Shading::Fire) continue;
       m.depth.set("uModel", it.model);
-      m.mesh(it.geometry).draw();
+      m.mesh(it).draw();
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
   }
@@ -212,7 +220,7 @@ void SceneRenderer::render(const FrameInput& in, const std::vector<DrawItem>& it
           it.texture->bind(0);
         }
       }
-      m.mesh(it.geometry).draw();
+      m.mesh(it).draw();
     }
 
     // 4. Feu : lumière ajoutée à l'image, sans masquer ce qui est derrière.
@@ -226,7 +234,7 @@ void SceneRenderer::render(const FrameInput& in, const std::vector<DrawItem>& it
       m.fire.set("uModel", it.model);
       m.fire.set("uTime", float(in.time));
       m.fire.set("uIntensity", it.intensity);
-      m.mesh(it.geometry).draw();
+      m.mesh(it).draw();
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);

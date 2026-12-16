@@ -1,5 +1,6 @@
 // Bobby the evil ball : jeu de réalité mixte. On incline la feuille pour faire rouler Bobby
 // et écraser Larry, qui se protège en construisant des murs autour de lui.
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -42,8 +43,8 @@ void usage(const char* prog) {
   std::cout << "Usage : " << prog << " [source] [camera.yaml] [--size LxH] [--assets dossier] [--mute]\n"
             << "  source        webcam (0, 1...), video ou flux (defaut : 0, la webcam) ;\n"
             << "                casque : camera du casque filmee par la page (--serve, 8090 par defaut)\n"
-            << "  camera.yaml   parametres de la camera (defaut : ../input_camera.yaml)\n"
-            << "  --assets D    dossier des assets (defaut : ../assets ; bobby.png remplace la boule generee,\n"
+            << "  camera.yaml   parametres de la camera (defaut : " << config::kDefaultCameraYaml << ")\n"
+            << "  --assets D    dossier des assets (defaut : celui du projet ; bobby.png remplace la boule generee,\n"
             << "                D/sounds/*.wav les bruitages et les repliques)\n"
             << "  --mute        sans le son\n"
             << "  --record F    enregistre les images brutes de la camera (F.avi)\n"

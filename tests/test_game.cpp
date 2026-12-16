@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -12,6 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <opencv2/core/version.hpp>
 #if CV_VERSION_MAJOR >= 5
 #include <opencv2/3d.hpp>
 #else

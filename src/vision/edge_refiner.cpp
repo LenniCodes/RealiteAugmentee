@@ -2,6 +2,7 @@
 
 #include "core/quad_utils.hpp"
 
+#include <cmath>
 #include <algorithm>
 #include <array>
 

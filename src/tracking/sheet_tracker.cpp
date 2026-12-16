@@ -1,5 +1,7 @@
 #include "tracking/sheet_tracker.hpp"
 
+#include <cmath>
+
 #include "core/quad_utils.hpp"
 #include "geometry/pose_estimator.hpp"
 #include "vision/edge_refiner.hpp"

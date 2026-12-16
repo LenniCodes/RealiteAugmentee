@@ -1,3 +1,0 @@
-/home/lenni/Desktop/VR/RealiteAugmentee/build-make/CMakeFiles/CoursOpenCv.dir
-/home/lenni/Desktop/VR/RealiteAugmentee/build-make/CMakeFiles/edit_cache.dir
-/home/lenni/Desktop/VR/RealiteAugmentee/build-make/CMakeFiles/rebuild_cache.dir

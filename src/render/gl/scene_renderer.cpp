@@ -1,14 +1,12 @@
 #include "render/gl/scene_renderer.hpp"
 
 #include "core/config.hpp"
+#include "gl_platform.hpp"
 #include "shaders.hpp"
-
-#define GL_GLEXT_PROTOTYPES 1
-#include <GL/gl.h>
-#include <GL/glext.h>
 
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <deque>
 

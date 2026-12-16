@@ -8,15 +8,41 @@
 #             jeu compilé dans WSL.
 # -Source droidcam : ancienne méthode, caméra lue par l'appli DroidCam (port 4747). Le casque la
 #                    coupe dès qu'on passe en immersif : à réserver au jeu dans une fenêtre.
-# Usage (PowerShell Windows) : powershell -ExecutionPolicy Bypass -File tools\quest.ps1 [-Build /tmp/reva-game-build]
+# Usage (PowerShell Windows) : powershell -ExecutionPolicy Bypass -File tools\quest.ps1 [-Build dossier]
+# Sous macOS ou Linux : tools/quest.sh
 param(
-  [string]$Build = "/tmp/reva-game-build",
-  [string]$Project = "~/opencv/RealiteAugmentee",
+  [string]$Build = "",    # dossier de compilation dans WSL (defaut : build/ du projet)
+  [string]$Project = "",  # projet dans WSL (defaut : celui de ce script)
   [ValidateSet("casque", "droidcam")][string]$Source = "casque",
   [int]$CamPort = 4747,
   [int]$GamePort = 8090,
   [string]$Record = ""   # ex. captures/quest.avi : enregistre ce que voit la caméra du casque
 )
+
+# Projet et distribution WSL d'apres l'emplacement du script (\\wsl.localhost\Ubuntu\home\...).
+$wsl = @()
+if (-not $Project) {
+  $root = Split-Path $PSScriptRoot -Parent
+  if ($root -match '^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)$') {
+    $wsl = @("-d", $Matches[1])
+    $Project = $Matches[2].Replace('\', '/')
+  } else {
+    $Project = wsl -e wslpath -a $root.Replace('\', '/')
+  }
+}
+if (-not $Build) {
+  $Build = "$Project/build"
+  wsl @wsl -e test -x "$Build/BobbyGame"
+  if ($LASTEXITCODE -ne 0) { $Build = "/tmp/reva-game-build" }
+}
+# Entre apostrophes pour bash (chemins avec espaces), sauf le ~ de debut.
+function ConvertTo-ShellPath([string]$p) { if ($p.StartsWith("~/")) { "~/'" + $p.Substring(2) + "'" } else { "'$p'" } }
+$buildSh = ConvertTo-ShellPath $Build
+$projectSh = ConvertTo-ShellPath $Project
+wsl @wsl -e bash -c "test -x $buildSh/BobbyGame"
+if ($LASTEXITCODE -ne 0) {
+  Write-Error "Jeu introuvable : le compiler dans WSL (cmake -S . -B build, puis cmake --build build --parallel)"; exit 1
+}
 
 $adb = (Get-Command adb -ErrorAction SilentlyContinue).Source
 if (-not $adb) {
@@ -78,5 +104,5 @@ Write-Output "Le navigateur du casque s'ouvrira sur http://localhost:$GamePort d
 if ($camera -eq "casque") { Write-Output "Premiere fois : autoriser la camera pour la page dans le casque." }
 
 $record = if ($Record) { "--record $Record" } else { "" }
-wsl -e bash -lc "cd $Build && ./BobbyGame $camera $Project/input_camera.yaml --assets $Project/assets --serve $GamePort $record"
+wsl @wsl -e bash -lc "cd $buildSh && ./BobbyGame $camera $projectSh/input_camera.yaml --assets $projectSh/assets --serve $GamePort $record"
 Remove-Job $opener, $link -Force -ErrorAction SilentlyContinue

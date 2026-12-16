@@ -5,15 +5,24 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+
+#ifndef MSG_NOSIGNAL  // macOS : SO_NOSIGPIPE à la place (voir acceptLoop)
+#define MSG_NOSIGNAL 0
+#endif
 
 namespace reva {
 
@@ -45,14 +54,11 @@ MjpegServer::MjpegServer(int port, int jpegQuality) : port_(port), quality_(jpeg
 
 MjpegServer::~MjpegServer() {
   running_ = false;
-  if (listenFd_ >= 0) {
-    ::shutdown(listenFd_, SHUT_RDWR);
-    ::close(listenFd_);
-  }
   frameCv_.notify_all();
   eventsCv_.notify_all();
   cameraCv_.notify_all();
   if (acceptThread_.joinable()) acceptThread_.join();
+  if (listenFd_ >= 0) ::close(listenFd_);
   std::lock_guard<std::mutex> lock(workersMutex_);
   for (Worker& w : workers_)
     if (w.thread.joinable()) w.thread.join();
@@ -65,7 +71,9 @@ bool MjpegServer::start() {
   ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  // Cette machine seulement : le casque passe par le câble USB (adb reverse), et la caméra du joueur
+  // ne doit pas être visible sur le réseau local. Évite aussi la question du pare-feu de macOS.
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = htons(uint16_t(port_));
   if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(listenFd_, 16) != 0) {
     std::cerr << "Diffusion : port " << port_ << " indisponible (" << std::strerror(errno) << ")\n";
@@ -165,12 +173,15 @@ std::vector<std::string> MjpegServer::takeCommands() {
 
 void MjpegServer::acceptLoop() {
   while (running_) {
+    // Attente bornée : sous macOS, fermer la prise ne réveille pas toujours accept().
+    pollfd waiting{listenFd_, POLLIN, 0};
+    if (::poll(&waiting, 1, 200) <= 0) continue;
     int fd = ::accept(listenFd_, nullptr, nullptr);
-    if (fd < 0) {
-      if (!running_) break;
-      continue;
-    }
+    if (fd < 0) continue;
     int yes = 1;
+#ifdef SO_NOSIGPIPE
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));  // page fermée : erreur, pas SIGPIPE
+#endif
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));  // pas de retard sur les petits envois
     std::lock_guard<std::mutex> lock(workersMutex_);
     // La page envoie des dizaines de requêtes par seconde (images, orientation) : on rejoint les

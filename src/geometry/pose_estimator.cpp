@@ -2,6 +2,7 @@
 
 #include "core/quad_utils.hpp"
 
+#include <algorithm>
 #include <array>
 
 #if CV_VERSION_MAJOR >= 5

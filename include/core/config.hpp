@@ -22,9 +22,13 @@ inline constexpr double kSheetHeightMm = 210.0;
 inline const cv::Size2d kSheetSize(kSheetWidthMm, kSheetHeightMm);
 
 // ------------------------------------------------------------------ fichiers
-inline constexpr const char* kDefaultCameraYaml = "../input_camera.yaml";
-inline constexpr const char* kDefaultVideo = "../input.mp4";
-inline constexpr const char* kDefaultAssets = "../assets";
+/// Dossier du projet, donné par CMake : les programmes se lancent depuis n'importe quel dossier.
+#ifndef REVA_SOURCE_DIR
+#define REVA_SOURCE_DIR ".."
+#endif
+inline constexpr const char* kDefaultCameraYaml = REVA_SOURCE_DIR "/input_camera.yaml";
+inline constexpr const char* kDefaultVideo = REVA_SOURCE_DIR "/input.mp4";
+inline constexpr const char* kDefaultAssets = REVA_SOURCE_DIR "/assets";
 /// Relatifs au dossier des assets.
 inline constexpr const char* kLearningFile = "/../data/bobby_learning.yml";
 inline constexpr const char* kSettingsFile = "/../data/bobby_settings.yml";

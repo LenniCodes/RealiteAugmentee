@@ -15,9 +15,10 @@
 
 namespace reva::gl {
 
-/// Contexte OpenGL 3.3 (profil core) sans fenêtre : EGL sur l'affichage « surfaceless » de Mesa.
+/// Contexte OpenGL 3.3 (profil core) sans fenêtre : EGL sur l'affichage « surfaceless » de Mesa
+/// sous Linux, CGL sous macOS.
 /// On dessine dans des framebuffers et on relit l'image avec glReadPixels.
-/// @throws RenderError si EGL ou OpenGL 3.3 est indisponible.
+/// @throws RenderError si OpenGL 3.3 est indisponible.
 class GlContext {
  public:
   GlContext();
@@ -29,7 +30,7 @@ class GlContext {
   std::string description() const;
 
  private:
-  void* display_ = nullptr;
+  void* display_ = nullptr;  ///< EGL seulement
   void* context_ = nullptr;
 };
 

@@ -1,0 +1,39 @@
+# Compile le projet et lance les tests sur des machines neuves, Linux et macOS, à chaque push.
+name: Compilation et tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mêmes commandes que « Installer et tester » dans README.md.
+      - name: Dépendances (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libopencv-dev libegl-dev libopengl-dev libgl-dev libsdl2-dev
+      - name: Dépendances (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake pkgconf opencv sdl2
+
+      - name: Configurer
+        run: cmake -S . -B build
+      - name: Compiler
+        run: cmake --build build --parallel 4
+      - name: Tester
+        run: ctest --test-dir build --output-on-failure --verbose
+      - name: Lanceur du casque (syntaxe)
+        run: bash -n tools/quest.sh

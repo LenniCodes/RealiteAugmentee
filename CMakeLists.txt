@@ -1,12 +1,73 @@
-cmake_minimum_required(VERSION 3.5)
-project(CoursOpenCv)
+# Compiler et tester (Linux, macOS, Windows via WSL2) :
+#   cmake -S . -B build && cmake --build build --parallel
+#   ctest --test-dir build --output-on-failure
+#   ./build/BobbyGame
+cmake_minimum_required(VERSION 3.16)
+project(CoursOpenCv LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Code commun : vision, suivi, pose, entrées vidéo, rendu, jeu.
-set(CORE_SRC
+# Sans type précisé, CMake n'optimise pas : le suivi serait beaucoup trop lent.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Type de compilation" FORCE)
+endif()
+
+if(WIN32)
+    message(FATAL_ERROR "Windows : compiler dans WSL2 (Ubuntu), voir « Installer et tester » dans README.md.")
+endif()
+
+# Commande à donner quand une bibliothèque manque.
+if(APPLE)
+    set(REVA_INSTALL_HINT "brew install cmake pkgconf opencv sdl2")
+else()
+    set(REVA_INSTALL_HINT "sudo apt install build-essential cmake pkg-config libopencv-dev libegl-dev libopengl-dev libgl-dev libsdl2-dev")
+endif()
+
+# ---------------------------------------------------------------- bibliothèques
+find_package(Threads REQUIRED)
+find_package(PkgConfig QUIET)
+
+find_package(OpenCV QUIET)
+if(NOT OpenCV_FOUND AND PkgConfig_FOUND)  # Nix, par exemple : seulement un fichier pkg-config
+    pkg_check_modules(OPENCV4 QUIET IMPORTED_TARGET opencv4)
+endif()
+if(NOT OpenCV_FOUND AND NOT OPENCV4_FOUND)
+    message(FATAL_ERROR "OpenCV introuvable. Installer les dépendances :\n  ${REVA_INSTALL_HINT}")
+endif()
+
+# OpenGL 3.3 sans fenêtre : CGL sous macOS (fourni par le système), EGL sous Linux.
+if(APPLE)
+    find_package(OpenGL REQUIRED)
+    set(REVA_GL_LIBS OpenGL::GL)
+else()
+    set(OpenGL_GL_PREFERENCE GLVND)
+    find_package(OpenGL QUIET COMPONENTS OpenGL EGL)
+    if(NOT TARGET OpenGL::OpenGL OR NOT TARGET OpenGL::EGL)
+        message(FATAL_ERROR "OpenGL / EGL introuvable. Installer les dépendances :\n  ${REVA_INSTALL_HINT}")
+    endif()
+    set(REVA_GL_LIBS OpenGL::OpenGL OpenGL::EGL)
+endif()
+
+# Son du jeu : SDL2 si disponible, sinon le jeu reste muet.
+set(REVA_SDL2_LIB "")
+if(PkgConfig_FOUND)
+    pkg_check_modules(SDL2PC QUIET IMPORTED_TARGET sdl2)
+    if(SDL2PC_FOUND)
+        set(REVA_SDL2_LIB PkgConfig::SDL2PC)
+    endif()
+endif()
+if(NOT REVA_SDL2_LIB)
+    find_package(SDL2 CONFIG QUIET)
+    if(TARGET SDL2::SDL2)
+        set(REVA_SDL2_LIB SDL2::SDL2)
+    endif()
+endif()
+
+# ---------------------------------------------------------------- code commun
+# Vision, suivi, pose, entrées vidéo, rendu, jeu.
+add_library(reva_core STATIC
     src/core/quad_utils.cpp
     src/io/camera_loader.cpp
     src/io/frame_source.cpp
@@ -42,42 +103,27 @@ set(CORE_SRC
     src/audio/audio_output.cpp
     src/audio/browser_audio_output.cpp
 )
-
-add_library(reva_core STATIC ${CORE_SRC})
 target_include_directories(reva_core PUBLIC include)
-
-# Rendu OpenGL 3.3 sans fenêtre (EGL) : sudo apt install libegl-dev libopengl-dev
-set(OpenGL_GL_PREFERENCE GLVND)
-find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
-target_link_libraries(reva_core PUBLIC OpenGL::OpenGL OpenGL::EGL)
-
-# Son du jeu : SDL2 si disponible (sudo apt install libsdl2-dev), sinon le jeu reste muet.
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-    pkg_check_modules(SDL2 QUIET sdl2)
-endif()
-if(SDL2_FOUND)
-    message(STATUS "Son : SDL2 ${SDL2_VERSION}")
-    target_compile_definitions(reva_core PRIVATE REVA_HAVE_SDL2)
-    target_include_directories(reva_core PRIVATE ${SDL2_INCLUDE_DIRS})
-    target_link_directories(reva_core PUBLIC ${SDL2_LIBRARY_DIRS})
-    target_link_libraries(reva_core PUBLIC ${SDL2_LIBRARIES})
-else()
-    message(STATUS "Son : SDL2 introuvable, jeu muet")
-endif()
-
-find_package(OpenCV QUIET)
+# Dossier du projet : les programmes trouvent assets/ et input_camera.yaml d'où qu'on les lance.
+target_compile_definitions(reva_core PUBLIC REVA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(reva_core PUBLIC ${REVA_GL_LIBS} Threads::Threads)
 if(OpenCV_FOUND)
     target_include_directories(reva_core PUBLIC ${OpenCV_INCLUDE_DIRS})
     target_link_libraries(reva_core PUBLIC ${OpenCV_LIBS})
+    set(REVA_OPENCV_VERSION ${OpenCV_VERSION})
 else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(OPENCV4 REQUIRED opencv4)
-    target_include_directories(reva_core PUBLIC ${OPENCV4_INCLUDE_DIRS})
-    target_link_directories(reva_core PUBLIC ${OPENCV4_LIBRARY_DIRS})
-    target_link_libraries(reva_core PUBLIC ${OPENCV4_LIBRARIES})
+    target_link_libraries(reva_core PUBLIC PkgConfig::OPENCV4)
+    set(REVA_OPENCV_VERSION ${OPENCV4_VERSION})
+endif()
+if(REVA_SDL2_LIB)
+    target_compile_definitions(reva_core PRIVATE REVA_HAVE_SDL2)
+    target_link_libraries(reva_core PRIVATE ${REVA_SDL2_LIB})
+    set(REVA_SOUND "SDL2")
+else()
+    set(REVA_SOUND "SDL2 introuvable, jeu muet")
 endif()
 
+# ---------------------------------------------------------------- programmes
 # Suivi de la feuille + cube (partie AR)
 add_executable(CoursOpenCv src/app/main.cpp)
 target_link_libraries(CoursOpenCv PRIVATE reva_core)
@@ -99,3 +145,5 @@ enable_testing()
 add_executable(test_game tests/test_game.cpp)
 target_link_libraries(test_game PRIVATE reva_core)
 add_test(NAME game_rules COMMAND test_game)
+
+message(STATUS "ReVA : ${CMAKE_SYSTEM_NAME}, ${CMAKE_BUILD_TYPE}, OpenCV ${REVA_OPENCV_VERSION}, son : ${REVA_SOUND}")

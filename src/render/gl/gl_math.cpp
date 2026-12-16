@@ -6,6 +6,7 @@
 #include <opencv2/calib3d.hpp>
 #endif
 
+#include <algorithm>
 #include <cmath>
 
 namespace reva::gl {

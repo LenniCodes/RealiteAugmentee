@@ -4,7 +4,7 @@
 
 #ifdef REVA_HAVE_SDL2
 
-#include <SDL2/SDL.h>
+#include <SDL.h>
 
 #include <algorithm>
 #include <cmath>

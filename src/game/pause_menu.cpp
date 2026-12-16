@@ -8,9 +8,9 @@
 namespace reva {
 
 namespace {
-// Codes de cv::waitKeyEx pour les flèches (GTK sous Linux, puis Windows).
-bool isUp(int k) { return k == 65362 || k == 2490368 || k == 'z' || k == 'w'; }
-bool isDown(int k) { return k == 65364 || k == 2621440 || k == 's'; }
+// Codes de cv::waitKeyEx pour les flèches (GTK sous Linux, Windows, puis macOS).
+bool isUp(int k) { return k == 65362 || k == 2490368 || k == 63232 || k == 'z' || k == 'w'; }
+bool isDown(int k) { return k == 65364 || k == 2621440 || k == 63233 || k == 's'; }
 bool isEnter(int k) { return k == 13 || k == 10 || k == 65293 || k == 65421 || k == ' '; }
 }  // namespace
 

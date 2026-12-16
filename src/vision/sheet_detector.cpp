@@ -6,6 +6,7 @@
 
 #include <opencv2/imgproc.hpp>
 
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <vector>

@@ -31,7 +31,7 @@ Ce README décrit où on en est sur la **partie AR**.
 
 ### Rendu OpenGL (`include/render/gl/`)
 
-- **Contexte sans fenêtre** (`GlContext`) : EGL « surfaceless » de Mesa, OpenGL 3.3 core. Il marche sous WSL2 (carte graphique via D3D12) et sans serveur X. On dessine dans un framebuffer multi-échantillons, on le résout, puis on relit l'image avec `glReadPixels` vers un `cv::Mat`, qu'on retourne verticalement (`cv::flip`).
+- **Contexte sans fenêtre** (`GlContext`) : EGL « surfaceless » de Mesa sous Linux, CGL sous macOS, OpenGL 3.3 core. Il marche sous WSL2 (carte graphique via D3D12) et sans serveur X. On dessine dans un framebuffer multi-échantillons, on le résout, puis on relit l'image avec `glReadPixels` vers un `cv::Mat`, qu'on retourne verticalement (`cv::flip`).
 - **Matrices OpenCV → OpenGL** (`gl_math`) :
   - vue = `[R | t]` avec `R = Rodrigues(rvec)`, multipliée par `diag(1, -1, -1)` (y et z de la caméra retournés) ;
   - projection construite depuis `K` (fx, fy, cx, cy, décalage d'un demi-pixel) ;
@@ -98,24 +98,54 @@ input_camera.yaml    paramètres intrinsèques fournis (K, distorsion)
 - `RenderError` : OpenGL est indisponible, et l'on bascule alors sur le rendu OpenCV ;
 - `NetworkError` : le port du casque est déjà pris.
 
-## Compiler et lancer
+## Installer et tester
 
-Dépendances : CMake, un compilateur C++ et OpenCV 4. Le code est testé avec OpenCV 4.5 et 4.6.
+Le projet se compile sous **Linux** et **macOS**. Sous **Windows**, il se compile dans WSL2 (voir plus bas).
+
+**1. Installer les dépendances** : CMake, un compilateur C++17, OpenCV 4 et SDL2 (le son, facultatif).
 
 ```bash
-# Ubuntu / Debian
-sudo apt install build-essential cmake ninja-build libopencv-dev libegl-dev libopengl-dev libsdl2-dev   # libsdl2-dev : son du jeu (facultatif)
-# ou avec Nix
-nix --extra-experimental-features 'nix-command flakes' develop
+# macOS (Homebrew : https://brew.sh ; compilateur : xcode-select --install)
+brew install cmake pkgconf opencv sdl2
+
+# Ubuntu / Debian, et Windows dans WSL2
+sudo apt install build-essential cmake pkg-config libopencv-dev libegl-dev libopengl-dev libgl-dev libsdl2-dev
 ```
 
-```bash
-# vidéo et image de test fournies par le prof (non versionnées)
-wget https://mavromatis.org/ravm/input.mp4 https://mavromatis.org/ravm/input.jpg
+**2. Récupérer et compiler**
 
-cmake -S . -B build -G Ninja
-cmake --build build
-cd build && ./CoursOpenCv ../input.mp4 ../input_camera.yaml
+```bash
+git clone https://github.com/LenniCodes/RealiteAugmentee.git
+cd RealiteAugmentee
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure    # règles, suivi, rendu : sans caméra
+```
+
+S'il manque une bibliothèque, CMake affiche la commande pour l'installer.
+
+**3. Jouer.** Il faut une feuille A4 blanche, posée sur un fond plus sombre.
+
+```bash
+./build/BobbyGame            # webcam 0 (1, 2... pour une autre)
+./build/BobbyGame casque     # caméra du navigateur : ouvrir http://localhost:8090 sur cette machine
+tools/quest.sh               # casque Meta Quest, depuis macOS ou Linux (voir « Jouer avec le casque »)
+```
+
+Les programmes retrouvent seuls `assets/` et `input_camera.yaml`, quel que soit le dossier d'où on les lance.
+
+- **macOS** : la première fois, autoriser la caméra pour le Terminal (Réglages Système > Confidentialité et sécurité > Caméra), puis relancer.
+- **Windows** : installer WSL2 une fois (`wsl --install` dans PowerShell en administrateur), puis suivre les étapes 1 à 3 dans Ubuntu. Linux n'y voit pas la webcam : le plus simple est `./build/BobbyGame casque`, puis ouvrir `http://localhost:8090` dans le navigateur de Windows, qui filme à sa place. Sinon, voir « Webcam en direct ».
+- **Dossier déplacé ou cloné avec un ancien `build/`** (erreur « CMakeCache.txt directory is different ») : supprimer `build/` et recommencer.
+
+À chaque push, GitHub compile le projet et lance les tests sur Linux et macOS (`.github/workflows/build.yml`).
+
+### Partie AR : le suivi seul
+
+```bash
+# vidéo et image de test fournies par le prof (non versionnées), à la racine du projet
+curl -O https://mavromatis.org/ravm/input.mp4 -O https://mavromatis.org/ravm/input.jpg
+./build/CoursOpenCv
 ```
 
 Usage : `./CoursOpenCv [source] [camera.yaml] [--webcam [N]] [--size LxH] [--record brut.avi] [--record-render rendu.avi] [--opencv]`. La source peut être une vidéo, une image, un index de webcam (`0`) ou un flux réseau (`http://...`).
@@ -273,9 +303,9 @@ Une réplique d'une seule voix peut aussi s'appeler `voice_<nom>.wav` (elle pass
 
 La page du jeu, ouverte dans le navigateur du casque, filme la feuille avec la caméra du casque et envoie les images au jeu. Le casque affiche ensuite le jeu en direct. Tout passe par le câble USB-C, sans Wi-Fi et sans appli à installer dans le casque. Testé sur Quest 3S.
 
-1. Une seule fois : activer le **mode développeur** du casque (organisation sur developers.meta.com, puis appli Meta Horizon sur le téléphone, puis redémarrer le casque). Installer ensuite `adb` sous Windows (`winget install Genymobile.scrcpy`).
+1. Une seule fois : activer le **mode développeur** du casque (organisation sur developers.meta.com, puis appli Meta Horizon sur le téléphone, puis redémarrer le casque). Installer ensuite `adb` : `winget install Genymobile.scrcpy` (Windows), `brew install --cask android-platform-tools` (macOS) ou `sudo apt install adb` (Linux).
 2. Brancher le casque et accepter « Autoriser le débogage USB » dans le casque.
-3. Sous Windows : `powershell -ExecutionPolicy Bypass -File tools\quest.ps1`
+3. Lancer le jeu : `powershell -ExecutionPolicy Bypass -File tools\quest.ps1` sous Windows (dans le dossier du projet, `\\wsl.localhost\Ubuntu\home\...`), `tools/quest.sh` sous macOS ou Linux.
 4. La première fois, autoriser la **caméra** pour la page dans le casque.
 
 Ce que fait le script :
@@ -295,7 +325,7 @@ La page prend une caméra « facing back » du casque, qui filme devant soi. La 
 
 Le jeu affiche ses images/s (touche `f`).
 
-**Ancienne méthode : `-Source droidcam`.** La caméra est lue par l'appli DroidCam (`adb forward tcp:4747`, flux lu avec le `curl.exe` de Windows, car Linux sous WSL2 ne voit pas le localhost de Windows). Mais le Quest 3S coupe la caméra des applis en arrière-plan dès qu'on passe en immersif, et l'image se fige. Cette méthode reste utile pour jouer dans une fenêtre. La source `cmd:<commande>` lit n'importe quel flux MJPEG sur la sortie d'une commande. `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`.
+**Ancienne méthode : `-Source droidcam`.** La caméra est lue par l'appli DroidCam (`adb forward tcp:4747`, flux lu avec le `curl.exe` de Windows, car Linux sous WSL2 ne voit pas le localhost de Windows). Mais le Quest 3S coupe la caméra des applis en arrière-plan dès qu'on passe en immersif, et l'image se fige. Cette méthode reste utile pour jouer dans une fenêtre. La source `cmd:<commande>` lit n'importe quel flux MJPEG sur la sortie d'une commande. `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`. Le serveur n'est visible que depuis cette machine.
 
 Dans le casque, le bouton **« Jouer dans le casque »** ouvre une session WebXR immersive. L'image (caméra du casque + jeu) est collée au regard : on baisse la tête vers la feuille et on la voit avec le jeu par-dessus. Le stick droit règle la taille de l'image, le stick gauche sa hauteur. Le son est joué par le casque : la page reçoit les sons à jouer sur `/events`.
 

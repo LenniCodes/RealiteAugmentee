@@ -78,12 +78,12 @@ posé sur la feuille.
 | `audio/` | Sons : synthèse, lecture de .wav, mixage, sortie PC (SDL2) ou casque (navigateur). |
 | `assets/` | `web/` (page du casque + monde virtuel), `sounds/` (répliques et bruitages). |
 | `tests/` | `test_game.cpp` : tous les tests automatiques. |
-| `tools/` | `quest.ps1` (lancer le jeu dans le casque), `replay_tracker.cpp` (rejouer une vidéo dans le suivi), `render_snapshot.cpp`. |
+| `tools/` | `quest.ps1` et `quest.sh` (lancer le jeu dans le casque, sous Windows ou macOS / Linux), `replay_tracker.cpp` (rejouer une vidéo dans le suivi), `render_snapshot.cpp`. |
 | `data/` | (ignoré par git) les parties apprises et les réglages du joueur. |
 | `input_camera.yaml` | Calibration de la caméra : matrice K et distorsion. |
 
-Tout le code de la bibliothèque est dans l'espace de noms `reva`. Les chemins par défaut
-commencent par `../` parce qu'on lance les programmes depuis le dossier `build/`.
+Tout le code de la bibliothèque est dans l'espace de noms `reva`. Le dossier du projet
+est donné par CMake (`REVA_SOURCE_DIR`) : les programmes se lancent depuis n'importe quel dossier.
 
 ---
 

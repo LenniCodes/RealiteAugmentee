@@ -1,16 +1,20 @@
 #include "render/gl/gl_objects.hpp"
 
 #include "core/errors.hpp"
+#include "gl_platform.hpp"
 
-#define GL_GLEXT_PROTOTYPES 1
+#ifdef __APPLE__
+#include <OpenGL/OpenGL.h>
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GL/gl.h>
-#include <GL/glext.h>
+#endif
 
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace reva::gl {
 
@@ -47,7 +51,10 @@ GlHandle newRenderbuffer() {
   return GlHandle(id, deleteRenderbuffer);
 }
 
-GLuint compile(GLenum type, const std::string& src, const std::string& name) {
+GLuint compile(GLenum type, std::string src, const std::string& name) {
+  // GLSL 3.30 n'accepte que l'ASCII, même en commentaire : certains pilotes refusent nos accents.
+  for (char& c : src)
+    if (static_cast<unsigned char>(c) > 127) c = '?';
   GLuint s = glCreateShader(type);
   const char* p = src.c_str();
   glShaderSource(s, 1, &p, nullptr);
@@ -78,6 +85,42 @@ void checkGl(const char* where) {
 }
 
 // ------------------------------------------------------------------ contexte
+
+#ifdef __APPLE__
+
+// macOS : CGL crée un contexte sans fenêtre, il suffit pour dessiner dans un framebuffer.
+GlContext::GlContext() {
+  CGLPixelFormatObj format = nullptr;
+  GLint count = 0;
+  CGLError err = kCGLBadPixelFormat;
+  for (CGLOpenGLProfile profile : {kCGLOGLPVersion_GL4_Core, kCGLOGLPVersion_3_2_Core}) {
+    const CGLPixelFormatAttribute attr[] = {kCGLPFAOpenGLProfile, static_cast<CGLPixelFormatAttribute>(profile),
+                                            static_cast<CGLPixelFormatAttribute>(0)};
+    err = CGLChoosePixelFormat(attr, &format, &count);
+    if (err == kCGLNoError && format) break;
+  }
+  if (err != kCGLNoError || !format)
+    throw RenderError(std::string("OpenGL indisponible (CGL) : ") + CGLErrorString(err));
+  CGLContextObj c = nullptr;
+  err = CGLCreateContext(format, nullptr, &c);
+  CGLDestroyPixelFormat(format);
+  if (err != kCGLNoError || !c)
+    throw RenderError(std::string("Contexte OpenGL impossible (CGL) : ") + CGLErrorString(err));
+  context_ = c;
+  makeCurrent();
+}
+
+GlContext::~GlContext() {
+  CGLSetCurrentContext(nullptr);
+  CGLDestroyContext(static_cast<CGLContextObj>(context_));
+}
+
+void GlContext::makeCurrent() {
+  const CGLError err = CGLSetCurrentContext(static_cast<CGLContextObj>(context_));
+  if (err != kCGLNoError) throw RenderError(std::string("CGLSetCurrentContext a echoue : ") + CGLErrorString(err));
+}
+
+#else
 
 GlContext::GlContext() {
   EGLDisplay d = EGL_NO_DISPLAY;
@@ -118,6 +161,8 @@ void GlContext::makeCurrent() {
                       static_cast<EGLContext>(context_)))
     throw RenderError(cv::format("eglMakeCurrent a echoue (0x%x)", eglGetError()));
 }
+
+#endif
 
 std::string GlContext::description() const {
   return std::string(reinterpret_cast<const char*>(glGetString(GL_VERSION))) + " | " +

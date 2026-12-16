@@ -1,14 +1,18 @@
-#Cmake file
-CMakeLists.txt
+# Compilation : propre à chaque machine, ne jamais la versionner
+build*/
+compile_commands.json
 
-#vs code
+# VS Code
 .vscode/
 
-#video
+# macOS
+.DS_Store
+
+# Vidéos
 *.mp4
 
-#captures d'ecran du mode webcam (touche s)
+# Captures d'écran du mode webcam (touche s)
 captures/
-# Parties enregistrees (apprentissage du chemin conseille et de Larry)
+# Parties enregistrées (apprentissage du chemin conseillé et de Larry)
 data/
 docs/html/

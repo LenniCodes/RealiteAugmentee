@@ -7,6 +7,8 @@
 
 #include <opencv2/imgproc.hpp>
 
+namespace reva {
+
 namespace {
 
 static inline float sampleBilinear(const cv::Mat& g, float x, float y) {
@@ -118,3 +120,5 @@ bool refineQuad(const cv::Mat& gray, Quad& q, int searchRadius) {
   if (refineQuadEdges(gray, q2, std::max(2, searchRadius / 2))) q = q2;
   return true;
 }
+
+}  // namespace reva

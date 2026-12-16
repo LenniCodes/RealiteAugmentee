@@ -3,6 +3,10 @@
 
 #include "core/types.hpp"
 
+namespace reva {
+
 bool refineQuad(const cv::Mat& gray, Quad& q, int searchRadius);
+
+}  // namespace reva
 
 #endif

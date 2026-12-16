@@ -1,6 +1,10 @@
 #include "io/webcam.hpp"
 
+#include "core/errors.hpp"
+
 #include <iostream>
+
+namespace reva {
 
 namespace {
 
@@ -30,13 +34,13 @@ bool isCameraIndex(const std::string& s) {
   return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
 }
 
-bool openSource(FrameSource& in, const std::string& src, cv::Size& size, cv::Mat& first) {
+void openSource(FrameSource& in, const std::string& src, cv::Size& size, cv::Mat& first) {
   if (!in.open(src, size)) {
-    std::cerr << "Impossible d'ouvrir la source : " << src << std::endl;
+    std::string msg = "Impossible d'ouvrir la source : " + src;
     if (isCameraIndex(src))
-      std::cerr << "Webcam introuvable. Sous WSL2, la webcam doit etre attachee a Linux avec usbipd "
-                   "(voir le README, section Webcam en direct) : ls /dev/video* doit la lister.\n";
-    return false;
+      msg += "\nWebcam introuvable. Sous WSL2, la webcam doit etre attachee a Linux avec usbipd "
+             "(voir le README, section Webcam en direct) : ls /dev/video* doit la lister.";
+    throw SourceError(msg);
   }
 
   const cv::Size fallback(640, 360);  // 16:9 comme le YAML : K est juste divisé par 2
@@ -45,18 +49,13 @@ bool openSource(FrameSource& in, const std::string& src, cv::Size& size, cv::Mat
                  "WSL2/usbipd) : passage en " << fallback << ".\n";
     in.close();
     size = fallback;
-    if (!in.open(src, size)) {
-      std::cerr << "Impossible de rouvrir la webcam " << src << std::endl;
-      return false;
-    }
+    if (!in.open(src, size)) throw SourceError("Impossible de rouvrir la webcam " + src);
     if (streamTruncated(in, first)) std::cerr << "Toujours des images tronquees : essayer --size 320x240.\n";
   }
 
-  if (!in.read(first) || first.empty()) {
-    std::cerr << "Aucune image recue de " << src << std::endl;
-    return false;
-  }
+  if (!in.read(first) || first.empty()) throw SourceError("Aucune image recue de " + src);
   if (in.live() && first.size() != size)
     std::cerr << "La webcam donne " << first.size() << " au lieu de " << size << " demande\n";
-  return true;
 }
+
+}  // namespace reva

@@ -14,6 +14,8 @@
 #include <cmath>
 #include <functional>
 
+namespace reva {
+
 namespace {
 
 using P3 = cv::Point3d;
@@ -352,10 +354,8 @@ void centeredText(cv::Mat& img, const std::string& s, int y, double scale, cv::S
 
 }  // namespace
 
-GameRenderer::GameRenderer(const std::string& assetDir) : bobby_(loadBobbySprite(assetDir)) {}
-
-void GameRenderer::drawScene(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
-                             const Game& game, double time) const {
+void GameRenderer::drawSceneOpenCv(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
+                                   const Game& game, double time) const {
   if (rvec.empty() || tvec.empty()) return;
   Projector pj(cam, rvec, tvec);
 
@@ -382,6 +382,29 @@ void GameRenderer::drawScene(cv::Mat& img, const CameraParams& cam, const cv::Ma
   std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth > b.depth; });
   for (const Item& it : items) it.draw(img);
   if (showThoughts_ && game.phase() == GamePhase::Playing) drawThoughts(img, pj, game);
+}
+
+std::vector<cv::Point> GameRenderer::playAreaOutline(const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
+                                                     cv::Size2d sheet, double height) {
+  // Pavé feuille x [0, height] : son enveloppe dans l'image contient tout ce que dessine le jeu.
+  const double x = sheet.width / 2 + 1.0, y = sheet.height / 2 + 1.0;
+  std::vector<cv::Point3d> box;
+  for (double z : {0.0, height})
+    for (const cv::Point2d c : {cv::Point2d(-x, -y), cv::Point2d(x, -y), cv::Point2d(x, y), cv::Point2d(-x, y)})
+      box.emplace_back(c.x, c.y, z);
+  std::vector<cv::Point2d> img;
+  cv::projectPoints(box, rvec, tvec, cam.K, cam.dist, img);
+  std::vector<cv::Point> pts, hull;
+  for (const auto& p : img) pts.emplace_back(cvRound(std::clamp(p.x, -1e5, 1e5)), cvRound(std::clamp(p.y, -1e5, 1e5)));
+  cv::convexHull(pts, hull);
+  return hull;
+}
+
+void GameRenderer::keyOutsidePlayArea(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec, const cv::Mat& tvec,
+                                      cv::Size2d sheet) {
+  cv::Mat outside(img.size(), CV_8U, cv::Scalar(255));
+  cv::fillConvexPoly(outside, playAreaOutline(cam, rvec, tvec, sheet), cv::Scalar(0), cv::LINE_8);
+  img.setTo(keyColor(), outside);
 }
 
 cv::Rect GameRenderer::menuButton(cv::Size img) {
@@ -482,3 +505,5 @@ void GameRenderer::drawHud(cv::Mat& img, const Game& game, bool havePose, Vec2 a
   cv::circle(img, c0 + cv::Point(cvRound(t[0] * (R - 5)), cvRound(-t[1] * (R - 5))), 5, cv::Scalar(40, 40, 230),
              cv::FILLED, cv::LINE_AA);
 }
+
+}  // namespace reva

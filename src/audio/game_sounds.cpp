@@ -4,6 +4,8 @@
 
 #include <algorithm>
 
+namespace reva {
+
 namespace {
 
 /// Prépare un enregistrement : sans blancs autour, volume égalisé.
@@ -125,3 +127,5 @@ void GameSounds::handle(const std::vector<GameEvent>& events, double now) {
     voiceBusyUntil_ = now + double(v->size()) / kSampleRate + kVoiceGap;
   }
 }
+
+}  // namespace reva

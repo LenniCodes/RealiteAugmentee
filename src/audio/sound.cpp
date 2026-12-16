@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iterator>
 
+namespace reva {
+
 std::string sfxFileName(Sfx s) {
   switch (s) {
     case Sfx::WallNormal: return "wall_normal.wav";
@@ -150,3 +152,5 @@ bool saveWav(const std::string& path, const std::vector<float>& samples) {
   f.write(reinterpret_cast<const char*>(wav.data()), std::streamsize(wav.size()));
   return bool(f);
 }
+
+}  // namespace reva

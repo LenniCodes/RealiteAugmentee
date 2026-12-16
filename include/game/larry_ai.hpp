@@ -11,6 +11,8 @@
 // Outils de l'IA de Larry (sans état, testables à part)
 // ---------------------------------------------------------------------------------------------
 
+namespace reva {
+
 /// Plus court chemin de `from` à `to` sur la feuille (A* sur une grille de `cell` mm, 8 voisins).
 /// Une case est bloquée si son centre est à moins de `clearance` mm d'un mur : on cherche donc un
 /// chemin où Bobby passe vraiment. Vide si aucun chemin n'existe.
@@ -121,5 +123,7 @@ class LarryAI {
   CostMap routeCost_;
   LarryThoughts thoughts_;
 };
+
+}  // namespace reva
 
 #endif

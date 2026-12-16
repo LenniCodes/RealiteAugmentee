@@ -10,6 +10,8 @@
 #include <opencv2/calib3d.hpp>
 #endif
 
+namespace reva {
+
 std::vector<cv::Point3f> a4ObjectPoints(float w, float h) {
   return {
       {-w / 2,  h / 2, 0},
@@ -65,3 +67,5 @@ bool bestA4Order(const Quad& q, const CameraParams& cam, Quad& order,
   err = e[pick];
   return true;
 }
+
+}  // namespace reva

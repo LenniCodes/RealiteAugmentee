@@ -7,6 +7,8 @@
 #include <unistd.h>
 #endif
 
+namespace reva {
+
 namespace {
 
 /// "droidcam" ou "droidcam:PORT" -> commande qui lit le flux MJPEG de DroidCam.
@@ -118,3 +120,5 @@ double FrameSource::fps() const {
 bool FrameSource::live() const {
   return live_;
 }
+
+}  // namespace reva

@@ -9,6 +9,8 @@
 #include <string>
 #include <thread>
 
+namespace reva {
+
 /// Lit un flux MJPEG sur la sortie d'une commande (ex. `curl.exe -s -N http://127.0.0.1:4747/video`).
 /// Sert quand OpenCV ne peut pas joindre le flux lui-même : sous WSL2, le localhost de Windows
 /// (où `adb forward` ouvre le port du casque) n'est pas celui de Linux, mais Linux peut lancer
@@ -40,5 +42,7 @@ class MjpegPipe {
   cv::Mat latest_;
   unsigned long id_ = 0, readId_ = 0;
 };
+
+}  // namespace reva
 
 #endif

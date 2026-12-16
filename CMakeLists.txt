@@ -19,6 +19,10 @@ set(CORE_SRC
     src/tracking/one_euro_filter.cpp
     src/tracking/sheet_tracker.cpp
     src/render/overlay.cpp
+    src/render/gl/gl_math.cpp
+    src/render/gl/gl_objects.cpp
+    src/render/gl/shaders.cpp
+    src/render/gl/scene_renderer.cpp
     src/game/levels.cpp
     src/game/physics.cpp
     src/game/tilt.cpp
@@ -28,7 +32,10 @@ set(CORE_SRC
     src/game/game.cpp
     src/game/sprites.cpp
     src/game/game_renderer.cpp
+    src/game/game_renderer_gl.cpp
+    src/game/settings.cpp
     src/game/pause_menu.cpp
+    src/game/framing.cpp
     src/audio/sound.cpp
     src/audio/synth.cpp
     src/audio/game_sounds.cpp
@@ -38,6 +45,11 @@ set(CORE_SRC
 
 add_library(reva_core STATIC ${CORE_SRC})
 target_include_directories(reva_core PUBLIC include)
+
+# Rendu OpenGL 3.3 sans fenêtre (EGL) : sudo apt install libegl-dev libopengl-dev
+set(OpenGL_GL_PREFERENCE GLVND)
+find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
+target_link_libraries(reva_core PUBLIC OpenGL::OpenGL OpenGL::EGL)
 
 # Son du jeu : SDL2 si disponible (sudo apt install libsdl2-dev), sinon le jeu reste muet.
 find_package(PkgConfig QUIET)
@@ -77,6 +89,10 @@ target_link_libraries(BobbyGame PRIVATE reva_core)
 # Rejoue une vidéo dans le suivi de la feuille et mesure les décrochages (réglage hors ligne)
 add_executable(replay_tracker tools/replay_tracker.cpp)
 target_link_libraries(replay_tracker PRIVATE reva_core)
+
+# Rend des images du jeu (OpenGL et OpenCV) depuis une vidéo, et mesure les temps de rendu
+add_executable(render_snapshot tools/render_snapshot.cpp)
+target_link_libraries(render_snapshot PRIVATE reva_core)
 
 # Tests des règles du jeu (sans caméra) : ctest
 enable_testing()

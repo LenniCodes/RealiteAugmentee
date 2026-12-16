@@ -1,22 +1,32 @@
 #include "io/camera_loader.hpp"
 
+#include "core/errors.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 
-bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frameSize) {
-  cv::FileStorage fs(path, cv::FileStorage::READ);
-  if (!fs.isOpened()) {
-    std::cerr << "Impossible d'ouvrir " << path << std::endl;
-    return false;
+namespace reva {
+
+CameraParams loadCameraParams(const std::string& path, cv::Size frameSize) {
+  CameraParams cam;
+  cv::FileStorage fs;
+  try {
+    fs.open(path, cv::FileStorage::READ);
+  } catch (const cv::Exception& e) {
+    throw CalibrationError("Parametres camera illisibles (" + path + ") : " + e.what());
   }
+  if (!fs.isOpened()) throw CalibrationError("Impossible d'ouvrir les parametres camera : " + path);
 
   fs["camera_matrix"] >> cam.K;
   fs["distortion_coefficients"] >> cam.dist;
-  if (cam.K.empty()) return false;
+  if (cam.K.empty() || cam.K.rows != 3 || cam.K.cols != 3)
+    throw CalibrationError(path + " : camera_matrix absente ou pas en 3x3");
   if (cam.dist.empty()) cam.dist = cv::Mat::zeros(1, 5, CV_64F);
   cam.K.convertTo(cam.K, CV_64F);
   cam.dist.convertTo(cam.dist, CV_64F);
+  if (cam.K.at<double>(0, 0) <= 0 || cam.K.at<double>(1, 1) <= 0)
+    throw CalibrationError(path + " : focales fx, fy invalides");
 
   if (frameSize.area() > 0) {
     double calibW = 2.0 * cam.K.at<double>(0, 2);
@@ -38,5 +48,7 @@ bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frame
                   << w << "x" << h << " -> K approximee (calibrer la camera pour plus de precision)\n";
     }
   }
-  return true;
+  return cam;
 }
+
+}  // namespace reva

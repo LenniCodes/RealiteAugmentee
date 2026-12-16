@@ -51,12 +51,16 @@ function decodeLatest() {
 async function videoLoop() {
   for (;;) {
     try {
-      const res = await fetch('/stream?' + Date.now(), { cache: 'no-store' });
+      // Rien reçu depuis 5 s (connexion morte après un débranchement) : on se reconnecte.
+      const abort = new AbortController();
+      let stall = setTimeout(() => abort.abort(), 5000);
+      const res = await fetch('/stream?' + Date.now(), { cache: 'no-store', signal: abort.signal });
       const reader = res.body.getReader();
       let buf = new Uint8Array(0), start = -1, scan = 0;
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
+        clearTimeout(stall); stall = setTimeout(() => abort.abort(), 5000);
         const merged = new Uint8Array(buf.length + value.length);
         merged.set(buf); merged.set(value, buf.length);
         buf = merged;
@@ -93,7 +97,19 @@ function drawFlat() {
 // reste au premier plan. On prend une caméra « facing back » (celles qui filment devant soi ; la
 // « front » est la caméra virtuelle de l'avatar), en 640x480 : c'est ce que le suivi attend.
 const CAM_W = 640, CAM_H = 480, CAM_INTERVAL = 30;  // ms entre deux envois (~30 images/s au plus)
-let camVideo = null, camCanvas = null, camCtx = null, camBusy = false, camLast = 0, camSent = 0, camError = '';
+let camTrack = null, camVideo = null, camWorker = null, camMode = 'off', camBusy = false, camLast = 0, camSent = 0, camError = '';
+// Diagnostic (window.bobby.diag()) : temps moyen de chaque étape, en ms, depuis le dernier appel.
+const diag = {
+  sums: {}, counts: {}, glErrors: {},
+  add(name, ms) { this.sums[name] = (this.sums[name] || 0) + ms; this.counts[name] = (this.counts[name] || 0) + 1; },
+  take() {
+    const out = { glErrors: this.glErrors };
+    for (const k in this.sums) out[k] = `${(this.sums[k] / this.counts[k]).toFixed(1)} ms x${this.counts[k]}`;
+    this.sums = {}; this.counts = {}; this.glErrors = {};
+    return out;
+  },
+  gl(where) { const e = gl && gl.getError(); if (e) this.glErrors[where] = e; },
+};
 
 async function startCamera() {
   try {
@@ -108,38 +124,99 @@ async function startCamera() {
     const video = back.length ? { deviceId: { exact: back[0].deviceId } } : { facingMode: 'environment' };
     Object.assign(video, { width: { ideal: CAM_W }, height: { ideal: CAM_H }, frameRate: { ideal: 30 } });
     const stream = await navigator.mediaDevices.getUserMedia({ video });
-    camVideo = document.createElement('video');
-    camVideo.muted = true; camVideo.playsInline = true; camVideo.srcObject = stream;
-    // Dans la page (invisible) : une vidéo hors de la page peut être mise en pause par le navigateur.
-    camVideo.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
-    document.body.appendChild(camVideo);
-    await camVideo.play();
-    camCanvas = document.createElement('canvas');
-    camCanvas.width = CAM_W; camCanvas.height = CAM_H;
-    camCtx = camCanvas.getContext('2d');
+    await useCamera(stream);
     camError = '';
-    setInterval(sendCameraFrame, 10);
   } catch (e) {
     camError = e.name + ' : ' + e.message;
     status('Caméra du casque indisponible (' + camError + '). Autorise la caméra pour cette page.');
   }
 }
 
+// Compression JPEG et envoi dans un thread à part (Worker). Sur le thread de la page, le navigateur ne
+// compresse (canvas.toBlob) que quand il n'a rien d'autre à faire : mesuré à 110 ms par image certains
+// jours au lieu de 12, et les minuteries tombent à 1 par seconde dès que la page passe à l'arrière-plan.
+function cameraWorker() {
+  let canvas = null, ctx = null, url = '';
+  async function send(img) {  // VideoFrame ou ImageBitmap, libérée dès qu'elle est dessinée
+    const t0 = performance.now();
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    img.close();
+    const t1 = performance.now();
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+    const t2 = performance.now();
+    // Au plus 2 s : une requête restée bloquée (câble débranché) ne doit pas arrêter la caméra.
+    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 2000);
+    try {
+      await fetch(url, { method: 'POST', body: blob, cache: 'no-store', signal: abort.signal });
+      postMessage({ sent: true, draw: t1 - t0, jpeg: t2 - t1, post: performance.now() - t2 });
+    } catch (e) {
+      await new Promise((r) => setTimeout(r, 200));  // jeu arrêté ou câble débranché : on réessaie
+      postMessage({ sent: false });
+    } finally { clearTimeout(timer); }
+  }
+  onmessage = async ({ data }) => {
+    if (data.url) {
+      url = data.url;
+      canvas = new OffscreenCanvas(data.w, data.h);
+      ctx = canvas.getContext('2d');
+    }
+    if (data.image) { await send(data.image).catch(() => postMessage({ sent: false })); return; }
+    if (!data.frames) return;
+    const reader = data.frames.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      try { await send(value); } catch (e) { value.close(); }
+    }
+  };
+}
+
+async function useCamera(stream) {
+  camTrack = stream.getVideoTracks()[0];
+  camWorker = new Worker(URL.createObjectURL(new Blob([`(${cameraWorker})()`], { type: 'text/javascript' })));
+  camWorker.onmessage = ({ data }) => {
+    camBusy = false;
+    if (!data.sent) return;
+    camSent++;
+    diag.add('dessin', data.draw); diag.add('jpeg', data.jpeg); diag.add('post', data.post);
+  };
+  camWorker.postMessage({ url: location.origin + '/frame', w: CAM_W, h: CAM_H });
+  // Les images vont directement de la caméra au Worker, sans passer par le thread de la page.
+  if (typeof MediaStreamTrackProcessor !== 'undefined') {
+    try {
+      const frames = new MediaStreamTrackProcessor({ track: camTrack, maxBufferSize: 1 }).readable;
+      camWorker.postMessage({ frames }, [frames]);
+      camMode = 'direct';
+      setTimeout(() => { if (!camSent) pageCamera(stream); }, 4000);  // rien ne passe : méthode de secours
+      return;
+    } catch (e) { /* méthode de secours */ }
+  }
+  await pageCamera(stream);
+}
+
+// Secours : la page lit la caméra dans une vidéo et donne chaque image au Worker.
+async function pageCamera(stream) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.srcObject = stream;
+  // Dans la page (invisible) : une vidéo hors de la page peut être mise en pause par le navigateur.
+  v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.appendChild(v);
+  await v.play();
+  camVideo = v;
+  camMode = 'page';
+  setInterval(sendCameraFrame, 10);
+}
+
 // Appelée souvent (minuterie + boucle WebXR) : une seule image en route à la fois, la plus récente.
 function sendCameraFrame() {
-  if (!camCtx || camBusy || camVideo.readyState < 2) return;
+  if (camMode !== 'page' || camBusy || camVideo.readyState < 2) return;
   const now = performance.now();
   if (now - camLast < CAM_INTERVAL) return;
   camLast = now;
   camBusy = true;
-  camCtx.drawImage(camVideo, 0, 0, CAM_W, CAM_H);
-  camCanvas.toBlob((blob) => {
-    if (!blob) { camBusy = false; return; }
-    fetch('/frame', { method: 'POST', body: blob, cache: 'no-store' })
-      .then(() => { camSent++; })
-      .catch(() => {})
-      .finally(() => { camBusy = false; });
-  }, 'image/jpeg', 0.8);
+  createImageBitmap(camVideo)
+    .then((image) => camWorker.postMessage({ image }, [image]))
+    .catch(() => { camBusy = false; });
 }
 
 // ---------- Son : les sons du jeu, joués ici ----------
@@ -180,6 +257,7 @@ function listenEvents() {
     if (p[0] === 'play') playSound(Number(p[1]), Number(p[2]));
     else if (p[0] === 'stop') { for (const s of playing) { try { s.stop(); } catch (e) {} } playing.clear(); }
     else if (p[0] === 'level' && typeof World !== 'undefined') World.setLevel(Number(p[1]));
+    else if (p[0] === 'world') settings.world = p[1] === '1';  // mode choisi dans le menu du jeu
   };
 }
 
@@ -199,9 +277,20 @@ void main() {
   uv = vec2(p.x, 1.0 - p.y);
   gl_Position = proj * vec4(rect.x + p.x * rect.z, rect.y + p.y * rect.w, -1.0, 1.0);
 }`;
+// keyOn : le jeu a peint en magenta tout ce qui est hors du terrain ; ces pixels deviennent
+// transparents et laissent voir le monde virtuel (bord adouci, reflet rose retiré).
 const FS = `#version 300 es
-precision mediump float; in vec2 uv; uniform sampler2D img; out vec4 c;
-void main() { c = texture(img, uv); }`;
+precision mediump float; in vec2 uv; uniform sampler2D img; uniform float keyOn; out vec4 c;
+void main() {
+  vec4 t = texture(img, uv);
+  if (keyOn > 0.5) {
+    float m = min(t.r, t.b) - t.g;
+    float a = 1.0 - smoothstep(0.3, 0.6, m);
+    if (a < 0.99) { t.r = min(t.r, t.g + 0.15); t.b = min(t.b, t.g + 0.15); }
+    t.a *= a;
+  }
+  c = t;
+}`;
 
 function initGL() {
   const canvas = document.createElement('canvas');
@@ -300,10 +389,17 @@ function sendHeadPose(t, pose) {
     .finally(() => { poseInFlight = false; });
 }
 
-let lastT = 0;
+let lastT = 0, lastKeySent = -1e9;
 function onXRFrame(t, xrFrame) {
   const session = xrFrame.session;
   session.requestAnimationFrame(onXRFrame);
+  const tStart = performance.now();
+  if (lastT) diag.add('xrInterval', t - lastT);
+  diag.gl('avant');
+  try { drawXR(t, xrFrame, session); } finally { diag.add('xrFrame', performance.now() - tStart); diag.gl('image'); }
+}
+
+function drawXR(t, xrFrame, session) {
   const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
   lastT = t;
   sendCameraFrame();  // les minuteries de la page peuvent ralentir en immersif
@@ -315,6 +411,13 @@ function onXRFrame(t, xrFrame) {
   // Monde virtuel tout autour (sol posé au vrai sol si le casque le connaît), puis l'image du jeu.
   const worldPose = settings.world && typeof World !== 'undefined'
     ? xrFrame.getViewerPose(xrSession.floorSpace || xrSession.refSpace) : null;
+  // Tant qu'on montre le monde, on le dit au jeu (~1 fois/s) : il rend alors transparent tout ce
+  // qui est hors du terrain.
+  if (worldPose && t - lastKeySent > 1000) {
+    lastKeySent = t;
+    fetch('/cmd?c=key_on', { cache: 'no-store' }).catch(() => {});
+  }
+  const tWorld = performance.now();
   if (worldPose) World.prepare(); else gl.clearColor(0, 0, 0, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (worldPose)
@@ -323,6 +426,8 @@ function onXRFrame(t, xrFrame) {
       gl.viewport(vp.x, vp.y, vp.width, vp.height);
       World.draw(view.projectionMatrix, view.transform.inverse.matrix, t / 1000, xrSession.floorSpace ? 0 : -1.6);
     });
+  diag.gl('monde');
+  diag.add('monde', performance.now() - tWorld);
   if (!pose || !frame) return;
   if (texFrame !== frameId) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -342,7 +447,11 @@ function onXRFrame(t, xrFrame) {
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'proj'), false, view.projectionMatrix);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform4f(gl.getUniformLocation(prog, 'rect'), rect.x, rect.y, rect.w, rect.h);
+    gl.uniform1f(gl.getUniformLocation(prog, 'keyOn'), worldPose ? 1 : 0);
+    if (worldPose) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+    gl.uniform1f(gl.getUniformLocation(prog, 'keyOn'), 0);
     if (aims.size) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -386,8 +495,17 @@ async function enterXR() {
   // Pincement (mains) ou gâchette (manettes) = clic là où on vise : bouton MENU, boutons du menu.
   session.viewerSpace = await session.requestReferenceSpace('viewer');
   xrSession.viewerSpace = session.viewerSpace;
-  session.addEventListener('select', (e) => {
+  // On clique là où l'on visait au DÉBUT du pincement : en pinçant, la main bouge et le rayon
+  // glisse (souvent sur le bouton voisin) avant que le pincement soit reconnu.
+  const pinchAims = new Map();
+  session.addEventListener('selectstart', (e) => {
     const a = aims.get(e.inputSource);
+    if (a) pinchAims.set(e.inputSource, { px: a.px, py: a.py, t: performance.now() });
+  });
+  session.addEventListener('select', (e) => {
+    const start = pinchAims.get(e.inputSource);
+    pinchAims.delete(e.inputSource);
+    const a = start && performance.now() - start.t < 1500 ? start : aims.get(e.inputSource);
     if (a) fetch(`/cmd?c=click_${a.px}_${a.py}`, { cache: 'no-store' }).catch(() => {});
   });
   $('ui').style.display = 'none';
@@ -400,10 +518,12 @@ $('restart').addEventListener('click', () => { restartGame(); status('Niveau 1 r
 window.bobby = {
   enterXR,
   state: () => ({ xr: !!xrSession, frames: frameId, texFrame, sounds: buffers.size,
-                  camera: camVideo ? `${camVideo.videoWidth}x${camVideo.videoHeight}` : camError || 'off', camSent,
+                  camera: camTrack ? `${camTrack.getSettings().width}x${camTrack.getSettings().height} (${camMode})` : camError || 'off', camSent,
+                  visible: document.visibilityState,
                   audio: audio && audio.state, settings, glError: gl && gl.getError(),
                   world: typeof World !== 'undefined' ? World.state() : 'absent', floor: !!(xrSession && xrSession.floorSpace) }),
-  setWorld: (on) => { settings.world = !!on; saveSettings(); },
+  diag: () => diag.take(),
+  setWorld: (on) => { settings.world = !!on; },
   exitXR: () => xrSession && xrSession.end(),
   restart: restartGame,
 };

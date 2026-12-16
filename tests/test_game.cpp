@@ -21,7 +21,15 @@
 #include "audio/game_sounds.hpp"
 #include "audio/sound.hpp"
 #include "audio/synth.hpp"
+#include "core/config.hpp"
+#include "core/errors.hpp"
+#include "game/framing.hpp"
 #include "game/game.hpp"
+#include "game/settings.hpp"
+#include "io/camera_loader.hpp"
+#include "render/gl/gl_math.hpp"
+#include "render/gl/scene_renderer.hpp"
+#include "game/game_renderer.hpp"
 #include "game/larry_builder.hpp"
 #include "game/pause_menu.hpp"
 #include "game/play_learning.hpp"
@@ -33,6 +41,8 @@
 #include <opencv2/imgcodecs.hpp>
 #include "game/physics.hpp"
 #include "game/tilt.hpp"
+
+using namespace reva;
 
 namespace {
 
@@ -831,6 +841,53 @@ void testMenu() {
   m.open();
   check(m.onKey('6') == A::Level6 && PauseMenu::levelOf(A::Level6) == 6 && PauseMenu::levelOf(A::Quit) == 0,
         "menu : touche 6 -> niveau 6");
+  m.open();
+  check(m.onKey('v') == A::ToggleWorld, "menu : touche v -> monde virtuel / realite augmentee");
+  // Casque : le rayon de la main tremble, un clic juste à côté d'un bouton compte pour lui.
+  m.open();
+  const cv::Rect rr = all[1];
+  check(m.onMouse(cv::EVENT_LBUTTONUP, {rr.x + rr.width / 2, rr.y + rr.height + 2}) == A::Restart,
+        "menu : clic juste sous 'Recommencer' (entre deux boutons) -> recommencer");
+}
+
+void testFraming() {
+  // Repères de cadrage : sens où ramener la feuille, consigne, et dessin.
+  const cv::Size img(640, 480);
+  auto quad = [](float x0, float y0, float x1, float y1) { return Quad{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; };
+  const Framing ok = analyzeFraming(quad(200, 160, 440, 320), img);
+  check(ok.known && ok.centered() && !ok.nearEdge && framingMessage(ok, true).empty(), "cadrage : feuille au centre -> rien a dire");
+  const Framing left = analyzeFraming(quad(10, 160, 250, 320), img);
+  check(left.nearEdge && left.push == cv::Point(1, 0) && !left.centered() &&
+            framingMessage(left, true) == "Ramene la feuille vers la droite",
+        "cadrage : feuille au bord gauche -> la ramener vers la droite");
+  check(framingMessage(left, false) == "Feuille sortie a gauche : ramene-la", "cadrage : feuille perdue -> dit par ou elle est sortie");
+  const Framing low = analyzeFraming(quad(200, 300, 440, 470), img);
+  check(low.push == cv::Point(0, -1) && framingMessage(low, true) == "Ramene la feuille vers le haut",
+        "cadrage : feuille en bas -> la remonter");
+  const Framing big = analyzeFraming(quad(5, 60, 635, 420), img);
+  check(big.tooClose && framingMessage(big, true) == "Eloigne un peu la feuille", "cadrage : feuille trop pres -> l'eloigner");
+  check(framingMessage(Framing{}, false) == "Place la feuille dans le cadre", "cadrage : jamais vue -> la placer dans le cadre");
+  cv::Mat before(img, CV_8UC3, cv::Scalar(40, 40, 40)), calm = before.clone(), warned = before.clone();
+  drawFramingGuide(calm, ok, true, false, false, 0.0);
+  drawFramingGuide(warned, left, true, false, true, 0.0);
+  check(cv::norm(calm, before) == 0 && cv::norm(warned, before) > 0, "cadrage : rien par-dessus le jeu quand la feuille est bien placee");
+}
+
+void testWorldKey() {
+  // Monde virtuel : hors du terrain l'image envoyée au casque est magenta, le terrain reste intact.
+  const Game g;
+  CameraParams cam;
+  cam.K = (cv::Mat_<double>(3, 3) << 500, 0, 320, 0, 500, 240, 0, 0, 1);
+  cam.dist = cv::Mat::zeros(1, 5, CV_64F);
+  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 3.14159 * 0.9, 0, 0), tvec = (cv::Mat_<double>(3, 1) << 0, 0, 600);
+  cv::Mat img(480, 640, CV_8UC3, cv::Scalar(90, 120, 60));
+  GameRenderer::keyOutsidePlayArea(img, cam, rvec, tvec, g.sheet());
+  std::vector<cv::Point2d> c;
+  cv::projectPoints(std::vector<cv::Point3d>{{0, 0, 0}}, rvec, tvec, cam.K, cam.dist, c);
+  const cv::Vec3b centre = img.at<cv::Vec3b>(cv::Point(c[0])), corner = img.at<cv::Vec3b>(2, 2);
+  const cv::Scalar k = GameRenderer::keyColor();
+  check(corner == cv::Vec3b(uchar(k[0]), uchar(k[1]), uchar(k[2])) && centre == cv::Vec3b(90, 120, 60),
+        "monde virtuel : decor hors du terrain rendu transparent (magenta), terrain intact");
 }
 
 void testRecalibration() {
@@ -990,7 +1047,170 @@ void testMjpegParser() {
 
 }  // namespace
 
+// ------------------------------------------------------------------ rendu OpenGL, réglages, erreurs
+
+CameraParams testCamera(bool distorted) {
+  CameraParams cam;
+  cam.K = (cv::Mat_<double>(3, 3) << 520, 0, 318.3, 0, 515, 243.7, 0, 0, 1);
+  cam.dist = cv::Mat::zeros(1, 5, CV_64F);
+  if (distorted) cam.dist = (cv::Mat_<double>(1, 5) << -0.21, 0.08, 0.0015, -0.001, -0.01);
+  return cam;
+}
+
+void testGlMath() {
+  // Matrices OpenCV -> OpenGL : un point projeté par uProj * uView (puis NDC -> pixel) tombe au
+  // même endroit que cv::projectPoints, à une fraction de pixel près.
+  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 2.6, 0.3, -0.2), tvec = (cv::Mat_<double>(3, 1) << 20, -15, 520);
+  const cv::Size size(640, 480);
+  const std::vector<cv::Point3f> pts = {{0, 0, 0}, {148, 105, 0}, {-148, 105, 0}, {-100, -80, 40}, {60, -20, 13}};
+  double worstPlain = 0, worstDist = 0;
+  for (bool distorted : {false, true}) {
+    const CameraParams cam = testCamera(distorted);
+    std::vector<cv::Point2f> ref;
+    cv::projectPoints(pts, rvec, tvec, cam.K, cam.dist, ref);
+    const gl::Mat4 V = gl::viewFromPose(rvec, tvec), P = gl::projectionFromIntrinsics(cam.K, size, 10.f, 5000.f);
+    for (size_t i = 0; i < pts.size(); ++i) {
+      if (!distorted) {
+        const cv::Vec4f c = P * V * cv::Vec4f(pts[i].x, pts[i].y, pts[i].z, 1.f);
+        // NDC -> pixel OpenGL (coin bas gauche) -> pixel OpenCV (centre, y vers le bas).
+        const float u = (c[0] / c[3] * 0.5f + 0.5f) * size.width - 0.5f;
+        const float v = (0.5f - c[1] / c[3] * 0.5f) * size.height - 0.5f;
+        worstPlain = std::max(worstPlain, double(cv::norm(cv::Point2f(u, v) - ref[i])));
+        const float depth = c[2] / c[3];
+        check(depth > -1.f && depth < 1.f, "matrices OpenGL : point devant la camera dans [near, far]");
+      } else {
+        const cv::Point2f p = gl::projectLikeShader(cam, V, size, pts[i]);
+        worstDist = std::max(worstDist, double(cv::norm(p - ref[i])));
+      }
+    }
+  }
+  check(worstPlain < 0.05, cv::format("matrices OpenGL (K, Rodrigues, retournement y/z) = projectPoints (ecart %.3f px)", worstPlain));
+  check(worstDist < 0.05, cv::format("projection des shaders avec distorsion = projectPoints (ecart %.3f px)", worstDist));
+  // Rangement colonne par colonne = transposition.
+  gl::Mat4 m = gl::Mat4::eye();
+  m(0, 3) = 7.f;
+  check(gl::toColumnMajor(m)[12] == 7.f && gl::toColumnMajor(m)[3] == 0.f, "matrices OpenGL : transposees (colonne par colonne)");
+}
+
+void testGlRender() {
+  std::unique_ptr<gl::SceneRenderer> r;
+  try {
+    r = std::make_unique<gl::SceneRenderer>();
+  } catch (const RenderError& e) {
+    std::printf("[ -- ] rendu OpenGL indisponible ici, tests sautes : %s\n", e.what());
+    return;
+  }
+  const CameraParams cam = testCamera(true);
+  const cv::Mat rvec = (cv::Mat_<double>(3, 1) << 2.9, 0.1, 0.05), tvec = (cv::Mat_<double>(3, 1) << 0, 0, 600);
+  const cv::Scalar bg(140, 60, 150);  // violet : ne ressemble ni au ciel, ni à l'herbe, ni au bois
+  const cv::Mat camera(480, 640, CV_8UC3, bg);
+  // Cube rouge de 60 mm posé en (60, 40) sur la feuille.
+  gl::DrawItem cube;
+  cube.model = gl::translation(60, 40, 30) * gl::scaling(60, 60, 60);
+  cube.color = cv::Vec3f(1, 0, 0);
+  gl::FrameInput in;
+  in.camera = camera;
+  in.cam = &cam;
+  in.rvec = rvec;
+  in.tvec = tvec;
+  cv::Mat out, out2;
+  r->render(in, {cube}, nullptr, out);
+  std::vector<cv::Point2f> c;
+  cv::projectPoints(std::vector<cv::Point3f>{{60, 40, 60}, {-60, -40, 0}}, rvec, tvec, cam.K, cam.dist, c);
+  const cv::Vec3b onCube = out.at<cv::Vec3b>(cv::Point(c[0])), mirror = out.at<cv::Vec3b>(cv::Point(c[1]));
+  check(out.size() == camera.size() && onCube[2] > 100 && onCube[2] > 2 * onCube[1],
+        "rendu OpenGL : cube rouge la ou projectPoints le place (lu par glReadPixels, a l'endroit)");
+  check(cv::norm(cv::Vec3d(mirror) - cv::Vec3d(bg[0], bg[1], bg[2])) < 25, "rendu OpenGL : fond camera intact hors du cube");
+  // Le même cube éclairé : la face du dessus et une face latérale n'ont pas la même teinte (Phong).
+  r->render(in, {cube}, nullptr, out2);
+  check(r->cameraTextureReallocations() == 1, "rendu OpenGL : texture camera reutilisee (glTexSubImage2D)");
+  // Mode virtuel : le fond n'est plus l'image de la caméra.
+  in.background = gl::Background::Virtual;
+  r->render(in, {cube}, nullptr, out2);
+  if (const char* dir = std::getenv("REVA_TEST_IMAGES")) {
+    cv::imwrite(std::string(dir) + "/gl_ar.png", out);
+    cv::imwrite(std::string(dir) + "/gl_vr.png", out2);
+  }
+  cv::Mat diff;
+  cv::absdiff(out2, camera, diff);
+  std::vector<cv::Mat> ch;
+  cv::split(diff, ch);
+  const cv::Mat maxDiff = cv::max(cv::max(ch[0], ch[1]), ch[2]);
+  check(cv::countNonZero(maxDiff > 40) > 0.9 * double(maxDiff.total()),
+        "rendu OpenGL : mode virtuel (ciel, prairie, table a la place de la camera)");
+  // Ombre portée : le sol derrière le cube (à l'opposé de la lumière) est assombri sur la feuille,
+  // le sol du côté de la lumière ne l'est pas.
+  gl::SheetLayer layer{config::kSheetSize, cv::Mat(420, 594, CV_8UC4, cv::Scalar::all(0))};
+  in.background = gl::Background::Camera;
+  r->render(in, {cube}, &layer, out2);
+  const cv::Vec3f away = -cv::normalize(r->lightPosition());
+  const float k = 1.f / std::max(1e-3f, std::hypot(away[0], away[1]));
+  const cv::Point3f behind(60 + away[0] * k * 70, 40 + away[1] * k * 70, 0), lit(60 - away[0] * k * 70, 40 - away[1] * k * 70, 0);
+  cv::projectPoints(std::vector<cv::Point3f>{behind, lit}, rvec, tvec, cam.K, cam.dist, c);
+  const cv::Vec3b shade = out2.at<cv::Vec3b>(cv::Point(c[0])), sunny = out2.at<cv::Vec3b>(cv::Point(c[1]));
+  if (const char* dir = std::getenv("REVA_TEST_IMAGES")) {
+    cv::Mat dbg = out2.clone();
+    cv::circle(dbg, c[0], 4, {0, 255, 0});
+    cv::circle(dbg, c[1], 4, {255, 255, 0});
+    cv::imwrite(std::string(dir) + "/gl_shadow.png", dbg);
+  }
+  check(shade[2] < 0.7 * bg[2] && shade[2] > 0.2 * bg[2] && sunny[2] > 0.9 * bg[2],
+        cv::format("rendu OpenGL : ombre portee du cube sur la feuille (%d dans l'ombre, %d au soleil, fond %d)", shade[2],
+                   sunny[2], int(bg[2])));
+}
+
+void testSettings() {
+  const std::string path = (std::filesystem::temp_directory_path() / "bobby_settings_test.yml").string();
+  GameSettings s = GameSettings::fromPreset("nerveux");
+  s.openGl = false;
+  s.save(path);
+  const GameSettings back = GameSettings::load(path);
+  check(back.preset == "nerveux" && std::abs(back.sensitivity - 1.35) < 1e-9 && !back.openGl,
+        "reglages : sauvegardes puis relus (prereglage, rendu)");
+  const PhysicsParams base;
+  check(std::abs(s.apply(base).gravity - base.gravity * 1.35) < 1e-9 && s.apply(base).damping < base.damping,
+        "reglages : appliques a la physique (sensibilite, frottement)");
+  check(GameSettings().next().preset == "nerveux" && GameSettings::fromPreset("nerveux").next().preset == "doux",
+        "reglages : prereglage suivant (normal -> nerveux -> doux)");
+  {
+    std::FILE* f = std::fopen(path.c_str(), "w");
+    std::fputs("%YAML:1.0\n---\npreset: normal\nsensitivity: 1.6\n", f);
+    std::fclose(f);
+  }
+  check(GameSettings::load(path).preset == "perso", "reglages : valeurs modifiees a la main -> 'perso'");
+  {
+    std::FILE* f = std::fopen(path.c_str(), "w");
+    std::fputs("%YAML:1.0\n---\npreset: normal\nsensitivity: 40\n", f);
+    std::fclose(f);
+  }
+  bool thrown = false;
+  try {
+    GameSettings::load(path);
+  } catch (const ConfigError&) {
+    thrown = true;
+  }
+  check(thrown, "reglages : valeur hors limites -> ConfigError");
+  thrown = false;
+  try {
+    loadCameraParams("/nexiste/pas.yaml");
+  } catch (const CalibrationError& e) {
+    thrown = std::string(e.what()).find("pas.yaml") != std::string::npos;
+  }
+  check(thrown, "calibration absente -> CalibrationError (avec le chemin)");
+  PauseMenu m;
+  m.open();
+  check(m.onKey('g') == PauseMenu::Action::ToggleRenderer, "menu : touche g -> rendu OpenGL / OpenCV");
+  m.open();
+  check(m.onKey('e') == PauseMenu::Action::CyclePreset, "menu : touche e -> reglages suivants");
+  m.open();
+  check(m.onKey('q') == PauseMenu::Action::Quit, "menu : touche q -> quitter (toujours)");
+}
+
 int main() {
+  testGlMath();
+  testGlRender();
+  testSettings();
+  testFraming();
   testTilt();
   testHeadTilt();
   testLarryAI();
@@ -1003,6 +1223,7 @@ int main() {
   testMenu();
   testLevels();
   testRecalibration();
+  testWorldKey();
   testMjpegParser();
   std::printf("%s (%d echec(s))\n", failures ? "ECHEC" : "Tous les tests passent", failures);
   return failures ? 1 : 0;

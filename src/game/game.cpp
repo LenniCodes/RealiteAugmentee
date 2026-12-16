@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 
+namespace reva {
+
 Game::Game(const PhysicsParams& p, cv::Size2d sheet, unsigned seed)
     : params_(p), sheet_(sheet), builder_(p.fortressRadius), ai_(p, sheet), rng_(seed) {
   borders_ = makeBorders(sheet_, params_, false);
@@ -389,3 +391,5 @@ void Game::crushLarry() {
   setPhase(GamePhase::LarryCrushed);
   emit({GameEvent::Kind::LarryCrushed});
 }
+
+}  // namespace reva

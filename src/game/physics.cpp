@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+namespace reva {
+
 Vec2 closestOnSegment(Vec2 p, Vec2 a, Vec2 b) {
   Vec2 ab = b - a;
   double len2 = ab.dot(ab);
@@ -54,3 +56,5 @@ std::vector<WallContact> stepBall(Ball& ball, Vec2 accel, double dt, const std::
 bool offSheet(const Ball& ball, cv::Size2d sheet) {
   return std::abs(ball.pos[0]) > sheet.width / 2.0 || std::abs(ball.pos[1]) > sheet.height / 2.0;
 }
+
+}  // namespace reva

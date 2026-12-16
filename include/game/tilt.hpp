@@ -3,6 +3,8 @@
 
 #include "game/game_types.hpp"
 
+namespace reva {
+
 /// Gravité virtuelle dans le plan de la feuille, à partir de la pose suivie.
 ///
 /// On ne connaît pas la vraie verticale (la caméra peut être penchée, la feuille tenue debout).
@@ -32,5 +34,7 @@ cv::Matx33d worldFromHeadCamera(const cv::Vec4d& q);
 /// Donnée à TiltGravity à la place de la pose caméra, elle rend l'inclinaison indépendante des
 /// mouvements de la tête : seule la feuille qui penche fait rouler Bobby.
 cv::Mat sheetPoseInWorld(const cv::Mat& rvec, const cv::Matx33d& worldFromCam);
+
+}  // namespace reva
 
 #endif

@@ -5,6 +5,8 @@
 
 #include <memory>
 
+namespace reva {
+
 /// Sortie son : mélange les sons joués en même temps. Le jeu ne connaît que cette interface.
 class AudioOutput {
  public:
@@ -53,5 +55,7 @@ class NullAudioOutput : public AudioOutput {
 /// Ouvre la carte son (SDL2 si le projet a été compilé avec), sinon une sortie muette.
 /// Sous WSL, le son passe par le serveur PulseAudio de WSLg jusqu'aux haut-parleurs Windows.
 std::unique_ptr<AudioOutput> openAudioOutput();
+
+}  // namespace reva
 
 #endif

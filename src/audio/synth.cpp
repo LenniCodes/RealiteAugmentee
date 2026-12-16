@@ -4,6 +4,8 @@
 #include <cmath>
 #include <random>
 
+namespace reva {
+
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
@@ -136,3 +138,5 @@ std::vector<float> synthesize(Sfx s) {
   }
   return {};
 }
+
+}  // namespace reva

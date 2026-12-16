@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+namespace reva {
+
 /// Petit serveur HTTP du jeu, pour le jouer depuis un navigateur (celui du casque, avec
 /// `adb reverse tcp:PORT tcp:PORT` puis http://localhost:PORT) :
 ///   /stream     images du jeu en direct (MJPEG)
@@ -110,5 +112,7 @@ class MjpegServer {
   std::deque<std::string> events_;
   unsigned long eventsEnd_ = 0;  ///< numéro de l'événement suivant (events_ garde les derniers)
 };
+
+}  // namespace reva
 
 #endif

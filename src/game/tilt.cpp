@@ -6,6 +6,8 @@
 #include <opencv2/calib3d.hpp>
 #endif
 
+namespace reva {
+
 namespace {
 cv::Matx33d rotation(const cv::Mat& rvec) {
   cv::Mat R;
@@ -45,3 +47,5 @@ Vec2 TiltGravity::accel(const cv::Mat& rvec, double g) const {
   cv::Vec3d gSheet = rotation(rvec).t() * downCam_;
   return Vec2(gSheet[0], gSheet[1]) * g;  // seule la composante dans le plan fait rouler Bobby
 }
+
+}  // namespace reva

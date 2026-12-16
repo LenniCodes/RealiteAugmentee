@@ -3,6 +3,8 @@
 
 #include <opencv2/core.hpp>
 
+namespace reva {
+
 /// Repère du jeu = repère de la feuille (mm) : origine au centre, X le long du grand côté,
 /// Y le long du petit côté, Z vers la caméra. Larry part de l'origine (il ne bouge qu'au niveau 5 et 6).
 using Vec2 = cv::Vec2d;
@@ -85,5 +87,7 @@ inline bool inSafeCorner(Vec2 p, cv::Size2d sheet) {
 
 constexpr int kLevelCount = 6;
 LevelConfig levelConfig(int level);  ///< niveaux 1 à 6
+
+}  // namespace reva
 
 #endif

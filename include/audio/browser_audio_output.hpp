@@ -7,6 +7,8 @@
 #include <map>
 #include <mutex>
 
+namespace reva {
+
 /// Sortie son jouée par la page web du jeu (dans le casque) : chaque son est déposé sur le
 /// serveur en .wav (/sound/<id>.wav, liste dans /sounds.json), puis la page reçoit sur /events
 /// "play <id> <volume>" ou "stop" et le joue elle-même. Le son sort donc des haut-parleurs du casque.
@@ -27,5 +29,7 @@ class BrowserAudioOutput : public AudioOutput {
   std::map<const void*, int> ids_;
   std::string list_ = "[";
 };
+
+}  // namespace reva
 
 #endif

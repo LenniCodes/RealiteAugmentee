@@ -16,10 +16,13 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
+#include "core/errors.hpp"
 #include "geometry/pose_estimator.hpp"
 #include "io/camera_loader.hpp"
 #include "render/overlay.hpp"
 #include "tracking/sheet_tracker.hpp"
+
+using namespace reva;
 
 namespace {
 
@@ -67,7 +70,12 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   CameraParams cam;
-  if (!loadCameraParams(yaml, cam, frame.size())) return 1;
+  try {
+    cam = loadCameraParams(yaml, frame.size());
+  } catch (const CalibrationError& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+  }
   if (fx > 0) {
     cam.K.at<double>(0, 0) = cam.K.at<double>(1, 1) = fx;
   }

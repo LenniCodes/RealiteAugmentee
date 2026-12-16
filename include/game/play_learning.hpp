@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+namespace reva {
+
 /// Apprentissage à partir des parties des joueurs (enregistrées sur disque, de session en session).
 ///
 /// Pour chaque niveau, la feuille est découpée en cases de 10 mm. Chaque partie, gagnée OU perdue,
@@ -82,5 +84,7 @@ class PlayLearner {
   std::array<LevelData, kLevelCount> levels_;
   bool migrated_ = false;
 };
+
+}  // namespace reva
 
 #endif

@@ -5,6 +5,8 @@
 
 #include <opencv2/imgproc.hpp>
 
+namespace reva {
+
 double polyArea(const Quad& q) {
   if (q.size() < 3) return 0.0;
   return std::abs(cv::contourArea(q));
@@ -58,3 +60,5 @@ Quad alignToReference(const Quad& candidate, const Quad& reference) {
   for (int i = 0; i < 4; ++i) aligned[i] = candidate[(i + bestShift) % 4];
   return aligned;
 }
+
+}  // namespace reva

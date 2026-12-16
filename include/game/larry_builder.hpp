@@ -5,6 +5,8 @@
 
 #include <vector>
 
+namespace reva {
+
 /// Algorithme de construction de Larry.
 ///
 /// Larry construit ses murs sur les 6 côtés d'un hexagone centré sur lui. Chaque nouveau mur va
@@ -29,5 +31,7 @@ class LarryBuilder {
  private:
   double apothem_;
 };
+
+}  // namespace reva
 
 #endif

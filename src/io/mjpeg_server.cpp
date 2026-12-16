@@ -15,6 +15,8 @@
 #include <cstring>
 #include <iostream>
 
+namespace reva {
+
 namespace {
 
 /// Page de secours si aucune page n'a été déposée : le flux seul.
@@ -361,3 +363,5 @@ void MjpegServer::serveEvents(int fd) {
   }
   ::close(fd);
 }
+
+}  // namespace reva

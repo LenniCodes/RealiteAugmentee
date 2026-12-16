@@ -1,0 +1,20 @@
+# Documentation du code : `doxygen docs/Doxyfile` depuis la racine du dépôt (sudo apt install doxygen),
+# puis ouvrir docs/html/index.html.
+PROJECT_NAME           = "Bobby the evil ball - Realite augmentee, virtuelle et mixte"
+OUTPUT_DIRECTORY       = docs
+OUTPUT_LANGUAGE        = French
+INPUT                  = README.md include src tests tools
+FILE_PATTERNS          = *.hpp *.cpp *.md
+RECURSIVE              = YES
+USE_MDFILE_AS_MAINPAGE = README.md
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+EXTRACT_ANON_NSPACES   = YES
+JAVADOC_AUTOBRIEF      = YES
+SOURCE_BROWSER         = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO

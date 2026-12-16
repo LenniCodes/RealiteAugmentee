@@ -60,12 +60,23 @@ $opener = Start-Job -ArgumentList $adb, $GamePort, $pageCam {
   for ($i = 0; $i -lt 60; $i++) {
     try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$port/" | Out-Null; break } catch { Start-Sleep -Seconds 1 }
   }
+  & $adb reverse tcp:$port tcp:$port | Out-Null  # le casque a pu se reconnecter entre-temps
   # '&' échappé : l'URL passe par le shell du casque
   & $adb shell am start -a android.intent.action.VIEW -d "'http://localhost:$port/?cam=$cam&t=$([DateTime]::Now.Ticks)'" | Out-Null
+}
+# Chaque reconnexion USB du casque (cable qui bouge, veille, autorisation) efface la liaison
+# casque -> jeu : on la verifie toutes les 2 s et on la retablit.
+$link = Start-Job -ArgumentList $adb, $GamePort {
+  param($adb, $port)
+  while ($true) {
+    Start-Sleep -Seconds 2
+    $list = & $adb reverse --list 2>$null
+    if ("$list" -notmatch "tcp:$port ") { & $adb reverse tcp:$port tcp:$port 2>$null | Out-Null }
+  }
 }
 Write-Output "Le navigateur du casque s'ouvrira sur http://localhost:$GamePort des que le jeu sera pret"
 if ($camera -eq "casque") { Write-Output "Premiere fois : autoriser la camera pour la page dans le casque." }
 
 $record = if ($Record) { "--record $Record" } else { "" }
 wsl -e bash -lc "cd $Build && ./BobbyGame $camera $Project/input_camera.yaml --assets $Project/assets --serve $GamePort $record"
-Remove-Job $opener -Force -ErrorAction SilentlyContinue
+Remove-Job $opener, $link -Force -ErrorAction SilentlyContinue

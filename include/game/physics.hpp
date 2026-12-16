@@ -5,6 +5,8 @@
 
 #include <vector>
 
+namespace reva {
+
 /// Bobby a touché un mur pendant un pas.
 struct WallContact {
   int wall = -1;
@@ -22,5 +24,7 @@ bool offSheet(const Ball& ball, cv::Size2d sheet);
 
 /// Point du segment [a, b] le plus proche de p.
 Vec2 closestOnSegment(Vec2 p, Vec2 a, Vec2 b);
+
+}  // namespace reva
 
 #endif

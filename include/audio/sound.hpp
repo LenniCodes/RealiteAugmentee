@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+namespace reva {
+
 /// Tout le son du jeu est en mono, flottants dans [-1, 1], à cette fréquence.
 constexpr int kSampleRate = 44100;
 
@@ -44,5 +46,7 @@ std::vector<float> trimSilence(const std::vector<float>& s, float threshold = 0.
 /// Met le pic du son à `peak` : des enregistrements faits à des distances différentes du micro
 /// sortent au même volume.
 void normalizePeak(std::vector<float>& s, float peak = 0.9f);
+
+}  // namespace reva
 
 #endif

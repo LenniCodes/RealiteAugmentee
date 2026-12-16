@@ -8,6 +8,8 @@
 #include <array>
 #include <vector>
 
+namespace reva {
+
 class SheetTracker {
  public:
   SheetTracker(const CameraParams& cam, const TrackerParams& p = TrackerParams());
@@ -54,5 +56,7 @@ class SheetTracker {
   int pendingCount_ = 0;
   static constexpr int kConfirmFrames = 3;
 };
+
+}  // namespace reva
 
 #endif

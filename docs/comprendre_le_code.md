@@ -4,13 +4,6 @@ Ce document explique **comment le projet marche de bout en bout** : ce que fait 
 classe, et surtout **pourquoi** elle est écrite comme ça. On peut le lire dans l'ordre (une image de la
 caméra, de son arrivée jusqu'à l'écran), ou aller directement à une partie.
 
-> **Quelle version ?** Ce document décrit le code tel qu'il est dans le dossier de travail.
-> Les parties marquées **[pas encore poussé]** ne sont pas dans le commit `46610bc` envoyé sur GitHub :
-> elles attendent le test dans le casque.
-> Ce sont le rendu OpenGL, les réglages, l'espace de noms `reva`, `config.hpp` / `errors.hpp`, le mode AR/VR (`v`),
-> le compteur de performances (`f`) et le monde virtuel découpé autour du terrain. Le menu du casque cliqué au
-> début du pincement en fait aussi partie.
-
 ---
 
 ## Sommaire
@@ -26,7 +19,7 @@ caméra, de son arrivée jusqu'à l'écran), ou aller directement à une partie.
 9. [L'IA de Larry](#9-lia-de-larry)
 10. [L'apprentissage des parties](#10-lapprentissage-des-parties)
 11. [Le rendu OpenCV](#11-le-rendu-opencv)
-12. [Le rendu OpenGL](#12-le-rendu-opengl-pas-encore-poussé) [pas encore poussé]
+12. [Le rendu OpenGL](#12-le-rendu-opengl)
 13. [Le son](#13-le-son)
 14. [Le casque Quest](#14-le-casque-quest)
 15. [Le programme principal du jeu](#15-le-programme-principal-du-jeu-game_maincpp)
@@ -75,21 +68,21 @@ posé sur la feuille.
 | `include/` | Les en-têtes (`.hpp`) : **c'est là qu'est la documentation de chaque fonction** (commentaires `///`). |
 | `src/` | Le code (`.cpp`), rangé comme `include/`. |
 | `src/app/` | Les deux `main` : `main.cpp` (CoursOpenCv) et `game_main.cpp` (BobbyGame). |
-| `core/` | Types communs (`CameraParams`, `Quad`, `TrackerParams`), outils sur les quadrilatères, [pas encore poussé] `config.hpp` (constantes) et `errors.hpp` (exceptions). |
+| `core/` | Types communs (`CameraParams`, `Quad`, `TrackerParams`), outils sur les quadrilatères, `config.hpp` (constantes) et `errors.hpp` (exceptions). |
 | `io/` | Entrées/sorties : sources d'images (`FrameSource`), webcam, chargement de la calibration, serveur HTTP pour le casque (`MjpegServer`), lecture d'un flux MJPEG (`MjpegPipe`). |
 | `vision/` | Détection de la feuille dans une image (`SheetDetector`) et affinage sous-pixel des bords (`refineQuad`). |
 | `tracking/` | Suivi d'une image à l'autre (`SheetTracker`) et lissage (`OneEuroFilter`). |
 | `geometry/` | Pose 3D de la feuille (`estimatePose`, `bestA4Order`). |
-| `render/` | Dessins simples (cube, contour, HUD) ; [pas encore poussé] `render/gl/` : le moteur OpenGL. |
+| `render/` | Dessins simples (cube, contour, HUD) ; `render/gl/` : le moteur OpenGL. |
 | `game/` | Le jeu : règles (`Game`), physique, niveaux, IA de Larry, apprentissage, menu, réglages, rendu du jeu. |
 | `audio/` | Sons : synthèse, lecture de .wav, mixage, sortie PC (SDL2) ou casque (navigateur). |
 | `assets/` | `web/` (page du casque + monde virtuel), `sounds/` (répliques et bruitages). |
 | `tests/` | `test_game.cpp` : tous les tests automatiques. |
-| `tools/` | `quest.ps1` (lancer le jeu dans le casque), `replay_tracker.cpp` (rejouer une vidéo dans le suivi), [pas encore poussé] `render_snapshot.cpp`. |
+| `tools/` | `quest.ps1` (lancer le jeu dans le casque), `replay_tracker.cpp` (rejouer une vidéo dans le suivi), `render_snapshot.cpp`. |
 | `data/` | (ignoré par git) les parties apprises et les réglages du joueur. |
 | `input_camera.yaml` | Calibration de la caméra : matrice K et distorsion. |
 
-Tout le code de la bibliothèque est dans l'espace de noms `reva` [pas encore poussé]. Les chemins par défaut
+Tout le code de la bibliothèque est dans l'espace de noms `reva`. Les chemins par défaut
 commencent par `../` parce qu'on lance les programmes depuis le dossier `build/`.
 
 ---
@@ -108,8 +101,8 @@ C'est la source principale de confusion, donc une fois pour toutes :
 - **Pose `(rvec, tvec)`.** Elle passe du repère de la feuille au repère caméra : `p_cam = R·p_feuille + t`.
   - `R = Rodrigues(rvec)` est une rotation 3×3 ; `rvec` est sa forme compacte (axe × angle).
   - `tvec` est la position du centre de la feuille vue par la caméra, en mm.
-- **Repère OpenGL** [pas encore poussé]. Y vers le **haut**, Z vers l'**arrière**. On passe de l'un à l'autre
-  en retournant Y et Z (`diag(1, −1, −1)`), voir [§12](#12-le-rendu-opengl-pas-encore-poussé).
+- **Repère OpenGL**. Y vers le **haut**, Z vers l'**arrière**. On passe de l'un à l'autre
+  en retournant Y et Z (`diag(1, −1, −1)`), voir [§12](#12-le-rendu-opengl).
 - **Casque (WebXR).** Le quaternion de la tête est dans un repère « pièce » où Y est la vraie verticale.
 - **Temps.** En secondes. La physique avance par **pas fixes de 1/240 s**.
 
@@ -345,6 +338,15 @@ rebondit dessus.
 
 Ces valeurs sont ensuite **ajustées au joueur** par l'IA (`LarryAI::adapt`).
 
+### Les repères de cadrage (`framing.cpp`)
+
+Avec le monde virtuel autour, le joueur ne voit plus où s'arrête le champ de la caméra.
+
+- `analyzeFraming` regarde où sont les 4 coins de la feuille dans l'image et dit dans quel sens la ramener
+  (alerte à moins de 8 % du bord).
+- `drawFramingGuide` dessine les équerres aux coins du champ, la cible au centre (verte quand la feuille y est)
+  et la flèche orange avec sa consigne.
+
 ### Les événements
 
 `Game` ne joue aucun son et n'affiche rien lui-même. Il **publie des événements** (`GameEvent`) : mur touché
@@ -434,7 +436,7 @@ Fichier : `src/game/game_renderer.cpp`. C'est le rendu de secours, sans carte gr
 (`cv::projectPoints`, distorsion comprise). C'est ce qui fait que les objets restent « posés » sur la feuille
 quand on la bouge.
 
-**Le dessin**, dans `drawSceneOpenCv`, appelé `drawScene` dans la version poussée :
+**Le dessin**, dans `drawSceneOpenCv`, que `drawScene` appelle quand OpenGL est coupé :
 
 1. **Par terre** (sur la feuille) : coins refuges, chemin conseillé, taches de sang, ombres.
 2. **Les objets 3D** : chaque face de mur, chaque partie de Larry, les boules de feu et Bobby deviennent des
@@ -449,7 +451,7 @@ quand on la bouge.
 
 ---
 
-## 12. Le rendu OpenGL [pas encore poussé]
+## 12. Le rendu OpenGL
 
 Fichiers : `src/render/gl/`, `include/render/gl/` et `src/game/game_renderer_gl.cpp`.
 
@@ -559,6 +561,7 @@ sequenceDiagram
 ### `tools/quest.ps1` (PowerShell Windows)
 
 - Fait `adb reverse tcp:8090 tcp:8090` : le `localhost:8090` du casque mène au jeu sur le PC.
+- Vérifie cette liaison toutes les 2 s et la rétablit : chaque reconnexion USB du casque l'efface.
 - Ferme puis rouvre le navigateur du casque sur `http://localhost:8090`, une fois que le jeu répond.
 
 ### `MjpegServer` (`src/io/mjpeg_server.cpp`)
@@ -578,6 +581,8 @@ Un petit serveur HTTP écrit à la main avec des sockets, un thread par connexio
 - **Caméra** : `getUserMedia` choisit une caméra « facing back » en 640×480. Chaque image est envoyée par
   `POST /frame`. C'est la page qui filme, et non l'appli DroidCam, parce que le casque coupe la caméra des
   applis en arrière-plan dès qu'on passe en immersif.
+  - La compression JPEG et l'envoi se font dans un **Worker** (un thread à part, `cameraWorker`). Sur le thread de
+    la page, le navigateur la repoussait : 110 ms par image au lieu de 8.
 - **WebXR immersif** :
   - l'image du jeu est affichée sur un rectangle **à 1 m devant les yeux, qui suit la tête** ;
   - autour, le **monde virtuel** (`world.js`) : prairie aux niveaux 1-3, village détruit aux niveaux 4-5,
@@ -671,7 +676,7 @@ Fichier : `src/app/main.cpp`. C'est la même chaîne en plus simple :
 1. source d'images ;
 2. `SheetTracker` ;
 3. pose ;
-4. dessin d'un **cube** posé sur la feuille, avec ses axes. Avec OpenGL [pas encore poussé], c'est un cube
+4. dessin d'un **cube** posé sur la feuille, avec ses axes. Avec OpenGL, c'est un cube
    éclairé avec ombre ; sinon c'est `drawCube` en traits.
 
 Le HUD affiche l'état du suivi (TRACKING / COASTING / LOST), le temps de calcul et l'erreur de reprojection.
@@ -690,14 +695,14 @@ Le HUD affiche l'état du suivi (TRACKING / COASTING / LOST), le temps de calcul
 
 ## 17. Erreurs, configuration, réglages
 
-- **`core/errors.hpp`** [pas encore poussé] : `reva::Error` et ses cas particuliers, `SourceError` (caméra
+- **`core/errors.hpp`** : `reva::Error` et ses cas particuliers, `SourceError` (caméra
   introuvable), `CalibrationError` (YAML absent ou faux), `ConfigError`, `RenderError` et `NetworkError`. Une
   fonction qui échoue **lève une exception typée** au lieu de renvoyer `false`. `main` les attrape et affiche
   le message.
-- **`core/config.hpp`** [pas encore poussé] : toutes les constantes en un seul endroit, dans `reva::config`.
+- **`core/config.hpp`** : toutes les constantes en un seul endroit, dans `reva::config`.
   On y trouve la taille de la feuille, les chemins par défaut, le port 8090, le MSAA, la taille de la carte
   d'ombre, la direction de la lumière…
-- **`game/settings.cpp`** [pas encore poussé] : `GameSettings`, sauvegardé dans `data/bobby_settings.yml`.
+- **`game/settings.cpp`** : `GameSettings`, sauvegardé dans `data/bobby_settings.yml`.
   - Préréglages « doux », « normal » et « nerveux » : facteurs sur la sensibilité, le frottement, la vitesse
     et le rebond.
   - Ces facteurs s'appliquent aux `PhysicsParams` (`apply`).
@@ -710,8 +715,7 @@ Le HUD affiche l'état du suivi (TRACKING / COASTING / LOST), le temps de calcul
 
 ## 18. Tests et outils
 
-- **`tests/test_game.cpp`** (`./test_game` ou `ctest`) : environ 100 vérifications dans la version poussée, 125
-  avec les ajouts. Ils testent sans caméra :
+- **`tests/test_game.cpp`** (`./test_game` ou `ctest`) : 132 vérifications, sans caméra :
   - l'inclinaison ;
   - les rebonds et les matériaux ;
   - Larry écrasé ou non ;
@@ -720,16 +724,16 @@ Le HUD affiche l'état du suivi (TRACKING / COASTING / LOST), le temps de calcul
   - le menu (clavier, souris, clics du casque) ;
   - le serveur HTTP (commandes, `/frame`) ;
   - le son ;
-  - [pas encore poussé] les matrices OpenGL comparées à `projectPoints`, le rendu OpenGL (position, fond,
+  - les matrices OpenGL comparées à `projectPoints`, le rendu OpenGL (position, fond,
     ombre portée, mode virtuel), les réglages et les exceptions.
 
   Chaque test est une fonction `testXxx()` appelée dans `main()`. Pour comprendre une règle du jeu, **le
   test correspondant est souvent l'exemple le plus clair**.
 - **`tools/replay_tracker.cpp`** : rejoue une vidéo enregistrée (`--record`) dans le suivi et compte les
   décrochages. Il sert à régler la détection sans refaire de prise.
-- **`tools/render_snapshot.cpp`** [pas encore poussé] : rend quelques images d'une vidéo en OpenGL (AR et VR) et
+- **`tools/render_snapshot.cpp`** : rend quelques images d'une vidéo en OpenGL (AR et VR) et
   en OpenCV, et affiche les temps.
-- **`docs/Doxyfile`** [pas encore poussé] : `doxygen docs/Doxyfile` génère la documentation HTML à partir des
+- **`docs/Doxyfile`** : `doxygen docs/Doxyfile` génère la documentation HTML à partir des
   commentaires `///`.
 
 ---

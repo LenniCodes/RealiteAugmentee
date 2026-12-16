@@ -4,6 +4,8 @@
 #include <cmath>
 #include <filesystem>
 
+namespace reva {
+
 namespace {
 constexpr int kFormatVersion = 2;
 constexpr double kSpread = 1.0;     ///< un passage touche aussi les cases voisines (rayon, en cases)
@@ -191,3 +193,5 @@ bool PlayLearner::load(const std::string& path) {
   *this = loaded;
   return true;
 }
+
+}  // namespace reva

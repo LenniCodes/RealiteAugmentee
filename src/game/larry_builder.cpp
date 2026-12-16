@@ -4,6 +4,8 @@
 
 #include <cmath>
 
+namespace reva {
+
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
@@ -50,3 +52,5 @@ int LarryBuilder::chooseSlot(const Ball& ball, const std::vector<Wall>& walls, d
   }
   return best;
 }
+
+}  // namespace reva

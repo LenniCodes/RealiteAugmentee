@@ -4,6 +4,8 @@
 #include <opencv2/core.hpp>
 #include <vector>
 
+namespace reva {
+
 struct CameraParams {
   cv::Mat K;
   cv::Mat dist;
@@ -30,5 +32,7 @@ struct TrackerParams {
 using Quad = std::vector<cv::Point2f>;
 
 enum class TrackState { Lost, Coasting, Tracking };
+
+}  // namespace reva
 
 #endif

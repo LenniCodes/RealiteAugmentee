@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+namespace reva {
+
 /// Fait entendre la partie : un bruit par choc selon le matériau du mur, et des répliques
 /// (voicelines) de Bobby et Larry.
 ///
@@ -57,5 +59,7 @@ class GameSounds {
   std::deque<Sound> voiceQueue_;
   double voiceBusyUntil_ = -1e9;
 };
+
+}  // namespace reva
 
 #endif

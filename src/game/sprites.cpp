@@ -7,6 +7,8 @@
 #include <cmath>
 #include <filesystem>
 
+namespace reva {
+
 cv::Mat makeBobbySprite(int size) {
   cv::Mat s(size, size, CV_8UC4, cv::Scalar(0, 0, 0, 0));
   const double r = size / 2.0 - 1.0, c = size / 2.0;
@@ -30,7 +32,13 @@ cv::Mat makeBobbySprite(int size) {
     }
   }
 
+  drawBobbyFace(s, c, r);
+  return s;
+}
+
+void drawBobbyFace(cv::Mat& s, double c, double r) {
   // Visage de méchant (dessiné sur l'image BGRA, alpha opaque).
+  const int size = s.cols;
   auto P = [&](double fx, double fy) { return cv::Point(int(c + fx * r), int(c + fy * r)); };
   const int t = std::max(2, size / 40);
   const cv::Scalar black(15, 10, 10, 255), white(245, 245, 245, 255);
@@ -57,7 +65,41 @@ cv::Mat makeBobbySprite(int size) {
   }
   // Goutte de sang au coin de la bouche
   cv::circle(s, P(0.42, 0.42), int(0.06 * r), cv::Scalar(10, 10, 140, 255), cv::FILLED, cv::LINE_AA);
-  return s;
+}
+
+cv::Mat makeBobbyTexture(int width) {
+  const int w = width, h = width / 2;
+  // Visage seul, sur fond transparent : pas l'ombrage ni le reflet du sprite (la sphère 3D a
+  // son propre éclairage).
+  cv::Mat sprite(512, 512, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+  const double c = 256.0, r = 255.0;
+  drawBobbyFace(sprite, c, r);
+  cv::Mat tex(h, w, CV_8UC3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      // Même paramétrage que Mesh::uvSphere : u = longitude, v = colatitude (0 = pôle +z).
+      const double phi = 2 * CV_PI * (x + 0.5) / w, theta = CV_PI * (y + 0.5) / h;
+      const cv::Vec3d d(std::sin(theta) * std::cos(phi), std::sin(theta) * std::sin(phi), std::cos(theta));
+      // Rouge marbré + taches sombres (on voit la boule rouler).
+      const double mottle = 0.9 + 0.1 * std::sin(9 * phi) * std::sin(7 * theta);
+      cv::Vec3b col(cv::saturate_cast<uchar>(28 * mottle), cv::saturate_cast<uchar>(22 * mottle),
+                    cv::saturate_cast<uchar>(215 * mottle));
+      for (const cv::Vec3d spot : {cv::Vec3d(1, 0, 0), cv::Vec3d(0, 1, 0.3), cv::Vec3d(0, -1, -0.4), cv::Vec3d(0.2, 0, -1),
+                                   cv::Vec3d(0.3, 0.2, 1)})
+        if (d.dot(cv::normalize(spot)) > 0.96) col = cv::Vec3b(20, 15, 120);
+      // Visage sur l'hémisphère tourné vers -x : projection orthographique du sprite.
+      if (d[0] < -0.2) {
+        const double sx = -d[1], sy = -d[2];  // droite du visage = -y, haut = +z
+        const cv::Point p(int(c + sx * r), int(c + sy * r));
+        if (p.inside(cv::Rect(0, 0, sprite.cols, sprite.rows))) {
+          const cv::Vec4b s = sprite.at<cv::Vec4b>(p);
+          const double a = s[3] / 255.0;  // bords anti-crénelés
+          for (int k = 0; k < 3; ++k) col[k] = cv::saturate_cast<uchar>(col[k] * (1 - a) + s[k] * a);
+        }
+      }
+      tex.at<cv::Vec3b>(y, x) = col;
+    }
+  return tex;
 }
 
 cv::Mat loadBobbySprite(const std::string& dir, int size) {
@@ -89,3 +131,5 @@ void blendSprite(cv::Mat& dst, const cv::Mat& sprite, cv::Point2f center, double
     }
   }
 }
+
+}  // namespace reva

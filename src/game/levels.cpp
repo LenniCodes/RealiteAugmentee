@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+namespace reva {
+
 LevelConfig levelConfig(int level) {
   LevelConfig c;
   c.number = std::clamp(level, 1, kLevelCount);
@@ -52,3 +54,5 @@ LevelConfig levelConfig(int level) {
   c.reactCooldown /= kWallSpeedup;
   return c;
 }
+
+}  // namespace reva

@@ -2,6 +2,8 @@
 
 #include <cstdio>
 
+namespace reva {
+
 int BrowserAudioOutput::idFor(const Sound& s) {
   if (!s) return -1;
   std::lock_guard<std::mutex> lock(mutex_);
@@ -24,3 +26,5 @@ void BrowserAudioOutput::play(const Sound& s, float gain) {
   std::snprintf(msg, sizeof(msg), "play %d %.2f", id, double(gain));
   server_.sendEvent(msg);
 }
+
+}  // namespace reva

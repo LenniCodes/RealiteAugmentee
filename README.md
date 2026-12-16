@@ -24,33 +24,79 @@ Ce README décrit où on en est sur la **partie AR**.
    - La feuille est modélisée par ses 4 coins en 3D : A4 de 297 × 210 mm, origine au centre, Z qui sort de la feuille.
    - `cv::solvePnP` (méthode `SOLVEPNP_IPPE`, faite pour les cibles planes) donne la rotation `rvec` et la translation `tvec` de la feuille par rapport à la caméra, en mm.
    - On calcule aussi l'erreur de reprojection pour vérifier la qualité de la pose.
-6. **Incrustation 3D** (`drawCube`)
-   - Un cube de 10 cm posé sur la feuille et le repère XYZ sont projetés dans l'image avec `projectPoints` et `drawFrameAxes`.
+6. **Incrustation 3D** : rendu **OpenGL** par défaut, OpenCV en secours (touche `g`)
+   - OpenGL (`render/gl/`) : cube éclairé en Blinn-Phong avec ombre portée et repère XYZ, anti-crénelage 4x. Le fond est l'image de la caméra (réalité augmentée) ou un monde virtuel (touche `v`). L'image est relue par `glReadPixels` : on peut l'afficher, l'enregistrer (`--record-render rendu.avi`) ou la capturer (`s`).
+   - OpenCV (`drawCube`) : cube en fil de fer et repère projetés avec `projectPoints` et `drawFrameAxes`.
+   - Les 4 coins suivis sont marqués de cercles de couleur (0 rouge, 1 vert, 2 bleu, 3 jaune) : on voit tout de suite si l'ordre des coins saute.
+
+### Rendu OpenGL (`include/render/gl/`)
+
+- **Contexte sans fenêtre** (`GlContext`) : EGL « surfaceless » de Mesa, OpenGL 3.3 core. Il marche sous WSL2 (carte graphique via D3D12) et sans serveur X. On dessine dans un framebuffer multi-échantillons, on le résout, puis on relit l'image avec `glReadPixels` vers un `cv::Mat`, qu'on retourne verticalement (`cv::flip`).
+- **Matrices OpenCV → OpenGL** (`gl_math`) :
+  - vue = `[R | t]` avec `R = Rodrigues(rvec)`, multipliée par `diag(1, -1, -1)` (y et z de la caméra retournés) ;
+  - projection construite depuis `K` (fx, fy, cx, cy, décalage d'un demi-pixel) ;
+  - envoi au shader en colonnes, c'est-à-dire la transposée (`toColumnMajor`).
+  
+  Un test vérifie qu'un point projeté par OpenGL tombe au même endroit que par `cv::projectPoints` (écart < 0,05 px). La **distorsion** de l'objectif (k1, k2, p1, p2, k3) est appliquée dans les vertex shaders.
+- **Ressources en RAII** (`gl_objects`) : shaders, textures, maillages, framebuffers. La texture de la caméra est allouée une fois puis mise à jour par `glTexSubImage2D` (réutilisation, vérifiée par un test). Les maillages sont envoyés une fois au GPU et redessinés avec une matrice de modèle par objet.
+- **Un programme par type de géométrie** (`shaders.cpp`) :
+  - ombre (profondeur vue de la lumière) ;
+  - fond caméra ;
+  - ciel (cubemap) ;
+  - feuille (reçoit les ombres et les dessins posés à plat) ;
+  - Phong (personnages, Bobby texturé, cube) ;
+  - murs (motifs procéduraux : briques, ressort, rivets, bois, pointes rougies) ;
+  - feu (émissif animé, mélange additif).
+- **Éclairage Blinn-Phong** : matériau ambiant / diffus / spéculaire / brillance par objet (brique mate, métal brillant, plastique...).
+- **Ombres portées** : la carte d'ombre est rendue en **perspective** depuis une lumière ponctuelle, avec un filtrage PCF 3×3.
+- **Bobby** est une **sphère UV** (48 × 32) avec une texture équirectangulaire générée (visage, taches) et des **mipmaps** (filtrage trilinéaire + anisotrope). Il **roule** : son orientation suit son déplacement, sans glisser.
+- **Mode virtuel** : un ciel en cubemap généré (dégradé, soleil, nuages, montagnes, prairie) et une table en bois (texture mipmappée) remplacent l'image de la caméra.
+- **Performances** : le rendu OpenGL prend environ 10 ms par image en 640×480 sur la carte graphique intégrée (Intel UHD via WSL2). `render_snapshot` mesure ce temps et produit des images de contrôle depuis une vidéo enregistrée :
+
+  ```bash
+  ./render_snapshot ../captures/quest.avi ../input_camera.yaml /tmp/rendu 4 1300
+  ```
 
 > Remarque : `solvePnP` ne calcule pas la distorsion. Il prend `K` et les coefficients de distorsion **en entrée**.
 > Pour calibrer notre propre caméra, il faudra utiliser `cv::calibrateCamera` avec un damier.
 
 ## Structure
 
-Chaque dossier de `include/` a son équivalent dans `src/` (un `.hpp` = un `.cpp`).
+Chaque dossier de `include/` a son équivalent dans `src/` (un `.hpp` = un `.cpp`). Tout le code du projet est dans l'espace de noms `reva` (`reva::gl` pour OpenGL, `reva::config` pour la configuration).
 
 ```
 include/
-  core/        types communs (CameraParams, TrackerParams, Quad), outils sur les quadrilatères
+  core/        types communs (CameraParams, TrackerParams, Quad), quadrilatères,
+               config.hpp (configuration centralisée), errors.hpp (exceptions typées)
   io/          sources d'images (vidéo, image, webcam, flux), chargement du YAML, ouverture webcam
   vision/      détection de la feuille (Otsu 2 et 3 classes, contours, validation A4), affinage des bords
   geometry/    ordre des coins, solvePnP (IPPE)
   tracking/    SheetTracker : suivi dans le temps, flot optique, lissage One-Euro
-  render/      cube, contour de la feuille, bandeau d'infos
-  game/        jeu Bobby the evil ball : règles, physique, murs de Larry, inclinaison, rendu
+  render/      cube, contour de la feuille, bandeau d'infos (OpenCV)
+  render/gl/   rendu OpenGL : contexte EGL, matrices OpenCV -> OpenGL, shaders, textures, ombres
+  game/        jeu Bobby the evil ball : règles, physique, murs de Larry, inclinaison, rendu, réglages
   audio/       son du jeu : bruitages synthétisés, lecture .wav, mixage SDL2, sons selon les événements
 src/app/
   main.cpp       CoursOpenCv : suivi de la feuille + cube (partie AR)
-  game_main.cpp  BobbyGame : le jeu (partie MR)
+  game_main.cpp  BobbyGame : le jeu (parties VR et MR)
+tools/           replay_tracker (rejoue une vidéo dans le suivi), render_snapshot (images et temps de rendu)
 tests/
-  test_game.cpp  tests des règles du jeu (ctest)
+  test_game.cpp  tests automatiques (ctest) : règles, physique, IA, suivi, rendu OpenGL, réglages
+docs/            Doxyfile (documentation du code), grille_evaluation.md
 input_camera.yaml    paramètres intrinsèques fournis (K, distorsion)
 ```
+
+**Configuration.** Les constantes du projet sont réunies dans `core/config.hpp` : dimensions de la feuille, chemins par défaut, port du casque, réglages du rendu (anti-crénelage, carte d'ombre, lumière) et objectifs de performance. Les jeux de paramètres réglables restent des structures commentées, avec leurs valeurs par défaut :
+- `TrackerParams` pour la détection et le suivi ;
+- `PhysicsParams` et `LevelConfig` pour le jeu ;
+- `GameSettings` pour les réglages du joueur, sauvegardés.
+
+**Erreurs.** Les erreurs remontent sous forme d'exceptions typées (`core/errors.hpp`) jusqu'au `main`, qui affiche un message clair et quitte avec le code 1 :
+- `SourceError` : la caméra ou la vidéo ne s'ouvre pas ;
+- `CalibrationError` : le YAML de la caméra est absent ou invalide ;
+- `ConfigError` : option ou fichier de réglages invalide ;
+- `RenderError` : OpenGL est indisponible, et l'on bascule alors sur le rendu OpenCV ;
+- `NetworkError` : le port du casque est déjà pris.
 
 ## Compiler et lancer
 
@@ -58,7 +104,7 @@ Dépendances : CMake, un compilateur C++ et OpenCV 4. Le code est testé avec Op
 
 ```bash
 # Ubuntu / Debian
-sudo apt install build-essential cmake ninja-build libopencv-dev libsdl2-dev   # libsdl2-dev : son du jeu (facultatif)
+sudo apt install build-essential cmake ninja-build libopencv-dev libegl-dev libopengl-dev libsdl2-dev   # libsdl2-dev : son du jeu (facultatif)
 # ou avec Nix
 nix --extra-experimental-features 'nix-command flakes' develop
 ```
@@ -72,9 +118,16 @@ cmake --build build
 cd build && ./CoursOpenCv ../input.mp4 ../input_camera.yaml
 ```
 
-Usage : `./CoursOpenCv [source] [camera.yaml] [--webcam [N]] [--size LxH]`. La source peut être une vidéo, une image, un index de webcam (`0`) ou un flux réseau (`http://...`).
+Usage : `./CoursOpenCv [source] [camera.yaml] [--webcam [N]] [--size LxH] [--record brut.avi] [--record-render rendu.avi] [--opencv]`. La source peut être une vidéo, une image, un index de webcam (`0`) ou un flux réseau (`http://...`).
 
-Touches : `Échap` ou `q` pour quitter, `Espace` pour mettre en pause, `d` pour le debug (masque et zone de recherche), `r` pour relancer la détection, `s` pour une capture d'écran (vue annotée + image brute dans `captures/`). En quittant, le programme affiche un bilan : pourcentage d'images suivies, en coasting ou perdues, et temps de calcul.
+Touches :
+- `Échap` ou `q` : quitter ;
+- `Espace` : pause ;
+- `d` : debug (masque et zone de recherche) ;
+- `r` : relancer la détection ;
+- `g` : rendu OpenGL / OpenCV ;
+- `v` : réalité augmentée / monde virtuel ;
+- `s` : capture d'écran (vue annotée + image brute dans `captures/`). En quittant, le programme affiche un bilan : pourcentage d'images suivies, en coasting ou perdues, et temps de calcul.
 
 ### Webcam en direct
 
@@ -174,11 +227,15 @@ Larry ne se contente plus de construire face à Bobby : il observe, prévoit et 
 
 Touche `a` : voir ce que pense Larry (trajectoire prévue en orange, chemin A\* en bleu, point visé en croix rouge).
 
-**Menu pause** : `Échap`, `p` ou un clic dans la fenêtre l'ouvrent et figent la partie. On y choisit *Reprendre*, *Recommencer le niveau*, *Niveau 1* à *6* ou *Quitter*, aux flèches + `Entrée` ou à la souris. Il s'ouvre aussi tout seul après une défaite, avec *Recommencer le niveau* présélectionné, sauf dans le casque. Dans le casque, un bouton **MENU** reste en haut à droite. On le vise avec la main ou la manette (un anneau blanc suit le rayon), puis on **pince** (ou on appuie sur la gâchette) pour l'ouvrir. Les boutons du menu se choisissent de la même façon.
+**Menu pause** : `Échap`, `p` ou un clic dans la fenêtre l'ouvrent et figent la partie. On y choisit *Reprendre*, *Recommencer le niveau*, *Niveau 1* à *6*, *Mode : monde virtuel / réalité augmentée* (`v`), *Rendu : OpenGL / OpenCV* (`g`), *Réglages* (`e`) ou *Quitter*, aux flèches + `Entrée` ou à la souris.
+
+**Réglages et préréglages** (`GameSettings`) : *doux* (boule lente et freinée, pour débuter), *normal* et *nerveux* (inclinaison sensible, rebonds vifs) changent la sensibilité, le frottement, la vitesse maximale et les rebonds. Le choix, le rendu et l'affichage des performances sont sauvegardés dans `data/bobby_settings.yml`. On peut y mettre ses propres valeurs, entre 0,2 et 5 : le préréglage devient *perso*.
+
+**Rendu du jeu** : OpenGL par défaut. Bobby est une sphère texturée qui roule. Larry, les murs et les pics sont en 3D, éclairés en Blinn-Phong, avec des ombres portées. En **monde virtuel**, le fond caméra est remplacé par un ciel, une prairie et une table en bois ; dans le casque, c'est la page qui montre son monde autour du terrain. `--record-render partie.avi` enregistre l'image du jeu relue par `glReadPixels`. `--opencv` revient au rendu OpenCV. Il s'ouvre aussi tout seul après une défaite, avec *Recommencer le niveau* présélectionné, sauf dans le casque. Dans le casque, un bouton **MENU** reste en haut à droite. On le vise avec la main ou la manette (un anneau blanc suit le rayon), puis on **pince** (ou on appuie sur la gâchette) pour l'ouvrir. Les boutons du menu se choisissent de la même façon. Le clic part de là où l'on visait **au début** du pincement (en pinçant, la main bouge et le rayon glissait sur le bouton voisin), et un clic juste à côté d'un bouton compte pour le plus proche.
 
 **Feuille mal détectée.** Recommencer un niveau (menu, `Espace`, touches `1` à `6`) relance aussi la **détection** de la feuille : si le suivi s'était accroché à autre chose, il repart de zéro. Pour éviter ces faux départs, un premier accrochage doit tenir 3 images de suite et ressembler à une feuille vierge : intérieur clair et uniforme, plus clair que son pourtour (un écran, un tableau, une fenêtre sur la rue sont refusés). En cours de suivi, le jeu vérifie régulièrement que c'est toujours le cas, et lâche sinon. Le compte à rebours repart de zéro si la feuille est perdue. Quand la feuille est retrouvée en pleine partie, tout se fige 2 s (« Feuille retrouvée : tiens-la à plat ») le temps de recalibrer la position « à plat ».
 
-Touches : `q` quitter, `Espace` recommencer le niveau, `1` à `6` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `a` ce que pense Larry, `r` relancer la détection, `m` couper/remettre le son, `s` capture d'écran.
+Touches : `q` quitter, `Espace` recommencer le niveau, `1` à `6` choisir le niveau, `c` recalibrer « à plat », `i` inverser l'inclinaison, `d` contour de la feuille, `a` ce que pense Larry, `r` relancer la détection, `m` couper/remettre le son, `s` capture d'écran, `v` monde virtuel / réalité augmentée (casque), `f` performances (images/s, temps du suivi et du rendu, en bas à gauche).
 
 **Son.** Au début de chaque nouveau niveau (pas quand on recommence le même), Bobby puis Larry se lancent une réplique. Il y en a aussi une quand Bobby écrase Larry et quand Larry a raison de Bobby. Pas de réplique de victoire à la fin du niveau 6 : celle de Larry écrasé suffit. Les répliques passent l'une après l'autre, jamais en même temps. Chaque choc a son bruit, selon le matériau et plus fort si Bobby arrive vite :
 
@@ -210,7 +267,7 @@ Une réplique d'une seule voix peut aussi s'appeler `voice_<nom>.wav` (elle pass
 - **Physique** (`physics.cpp`) : pas fixe de 1/240 s, découplé des images de la caméra. Euler semi-implicite, frottement, collisions cercle / segment épais avec un coefficient de restitution qui dépend du type de mur (0,35 normal, 0,5 enceinte, 1,5 + une impulsion pour le trampoline). La vitesse est volontairement faible pour qu'on garde le contrôle en tenant la feuille à la main : gravité de 1000 mm/s² pour 90°, frottement 1,2/s, plafond 420 mm/s. À 20° d'inclinaison, Bobby plafonne vers 280 mm/s. Tout se règle dans `PhysicsParams` (`include/game/game_types.hpp`).
 - **Algorithme de Larry** (`LarryBuilder`) : les murs sont les 6 côtés d'un hexagone autour de Larry. Chaque nouveau mur va sur le côté libre **le plus en face de Bobby**, jamais sur Bobby lui-même. Larry construit à intervalle régulier, et par réflexe quand Bobby fonce sur lui, avec un temps de recharge par niveau.
 - **Rendu** (`GameRenderer`) : tri du plus loin au plus proche (algorithme du peintre), ombre et taches de sang dessinées à plat sur la feuille. Bobby est un sprite : `assets/bobby.png` (avec transparence) s'il existe, sinon une boule rouge générée par le code (ombrage, reflet, tête de méchant).
-- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 100 règles : inclinaison (dont l'orientation du casque), rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, boules de feu, l'IA de Larry (A*, prévision, tir anticipé, anticipation, mémoire, barricades, matériau, adaptation), coins à l'abri, apprentissage du chemin conseillé et sa sauvegarde, commandes du casque (viser, pincer), images de la caméra du casque reçues par la page (/frame), pause quand la feuille est perdue, le menu pause (clavier, souris), et le son (événements de la partie, un bruit par matériau, volume selon la vitesse, répliques, lecture/écriture .wav). `Game` ne joue aucun son lui-même : il publie des événements (`takeEvents()`), que `GameSounds` traduit en sons.
+- **Règles** (`Game`) : indépendantes de la caméra et de l'affichage, donc testables. `ctest` (ou `./test_game`) vérifie 132 règles : repères de cadrage, matrices OpenCV -> OpenGL (comparées à projectPoints, distorsion comprise), rendu OpenGL (position, fond, ombre portée, texture réutilisée, mode virtuel), réglages et préréglages, exceptions typées, inclinaison (dont l'orientation du casque), rebonds, trampoline, enceinte, vitesse maximale, choix du côté du mur, Larry écrasé ou non selon la vitesse, 6 murs, pics, boules de feu, l'IA de Larry (A*, prévision, tir anticipé, anticipation, mémoire, barricades, matériau, adaptation), coins à l'abri, apprentissage du chemin conseillé et sa sauvegarde, commandes du casque (viser, pincer), images de la caméra du casque reçues par la page (/frame), pause quand la feuille est perdue, le menu pause (clavier, souris), et le son (événements de la partie, un bruit par matériau, volume selon la vitesse, répliques, lecture/écriture .wav). `Game` ne joue aucun son lui-même : il publie des événements (`takeEvents()`), que `GameSounds` traduit en sons.
 
 ### Jouer avec le casque Meta Quest
 
@@ -227,7 +284,16 @@ Ce que fait le script :
 
 La page prend une caméra « facing back » du casque, qui filme devant soi. La « front » est la caméra virtuelle de l'avatar. La page l'ouvre en 640x480 avec `getUserMedia` et envoie au jeu environ 30 images JPEG par seconde (`POST /frame`). Le jeu prend toujours la plus récente. Pendant la session immersive, le navigateur reste au premier plan, donc la caméra continue de filmer.
 
-**Monde virtuel.** En immersif, l'image du jeu flotte devant les yeux et un monde virtuel l'entoure : une **prairie** (herbe et fleurs qui ondulent, arbres, collines, nuages) aux niveaux 1 à 3, un **village détruit** (maisons en ruine, feux, fumée, arbres brûlés) aux niveaux 4 et 5, avec le château du boss qui se dresse au loin au niveau 5, et le **château du boss** au niveau 6 (remparts, tours, donjon aux fenêtres allumées, douves et rivières de lave, braises). Le jeu envoie le niveau à la page (événement `level N`) ; le monde est posé sur le vrai sol quand le casque le connaît (`local-floor`). Il est entièrement fabriqué par le code (`assets/web/world.js`, aucun fichier 3D), en un seul tracé par œil. Pour le voir sur PC : ouvrir `assets/web/world_preview.html` via un petit serveur (`python3 -m http.server` dans `assets/web`), touches `1` à `6`, glisser pour regarder. Dans la console du casque, `bobby.setWorld(false)` revient au fond noir.
+**Repères de cadrage** (`game/framing`). Avec le monde virtuel autour, on ne voit plus où s'arrête le champ de la caméra. Des équerres blanches en marquent donc les coins ; une cible au centre aide à placer la feuille au début du niveau ou quand elle est perdue (verte quand la feuille est bien au milieu) ; et une flèche orange dit dans quel sens la ramener quand elle approche du bord (moins de 8 % de l'image) ou vient de sortir.
+
+**Monde virtuel.** En immersif, l'image du jeu flotte devant les yeux et un monde virtuel l'entoure : une **prairie** (herbe et fleurs qui ondulent, arbres, collines, nuages) aux niveaux 1 à 3, un **village détruit** (maisons en ruine, feux, fumée, arbres brûlés) aux niveaux 4 et 5, avec le château du boss qui se dresse au loin au niveau 5, et le **château du boss** au niveau 6 (remparts, tours, donjon aux fenêtres allumées, douves et rivières de lave, braises). Le monde commence **dès le bord des murs** : le jeu peint en magenta tout ce qui est hors du terrain (l'enveloppe de la feuille et de ce qui dépasse au-dessus, `GameRenderer::keyOutsidePlayArea`), et la page rend ces pixels transparents (bord adouci). Le masque voyage donc dans l'image elle-même, toujours en phase avec elle. Quand on cherche la feuille (pas de pose) ou que le menu est ouvert, on revoit toute la pièce. Le menu (*Mode*) ou la touche `v` bascule instantanément entre monde virtuel et réalité augmentée (la pièce autour du terrain). Le jeu envoie le niveau et le mode à la page (événements `level N`, `world 0/1`) ; le monde est posé sur le vrai sol quand le casque le connaît (`local-floor`). Il est entièrement fabriqué par le code (`assets/web/world.js`, aucun fichier 3D), en un seul tracé par œil. Pour le voir sur PC : ouvrir `assets/web/world_preview.html` via un petit serveur (`python3 -m http.server` dans `assets/web`), touches `1` à `6`, glisser pour regarder. Dans la console du casque, `bobby.setWorld(false)` revient au fond noir.
+
+**Documentation et évaluation.** `doxygen docs/Doxyfile` génère la documentation du code dans `docs/html/`. `docs/grille_evaluation.md` reprend les grilles RA, RV et RM critère par critère : niveau estimé, où le voir dans le code, ce qui manque. Côté performances :
+- suivi : environ 2,8 ms par image (≈ 360 images/s en rejouant `captures/quest.avi`) ;
+- rendu OpenGL : environ 10 ms ;
+- rendu OpenCV : environ 1 ms.
+
+Le jeu affiche ses images/s (touche `f`).
 
 **Ancienne méthode : `-Source droidcam`.** La caméra est lue par l'appli DroidCam (`adb forward tcp:4747`, flux lu avec le `curl.exe` de Windows, car Linux sous WSL2 ne voit pas le localhost de Windows). Mais le Quest 3S coupe la caméra des applis en arrière-plan dès qu'on passe en immersif, et l'image se fige. Cette méthode reste utile pour jouer dans une fenêtre. La source `cmd:<commande>` lit n'importe quel flux MJPEG sur la sortie d'une commande. `--serve PORT` diffuse l'image du jeu en MJPEG ; on peut aussi la regarder sur le PC à l'adresse `http://localhost:8090`.
 

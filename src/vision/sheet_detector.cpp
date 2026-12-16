@@ -10,6 +10,8 @@
 #include <array>
 #include <vector>
 
+namespace reva {
+
 namespace {
 
 bool validRect(const cv::Rect& r, int cols, int rows) {
@@ -246,3 +248,5 @@ bool SheetDetector::detect(const cv::Mat& gray, const Quad& reference, bool allo
   debugMask_.release();
   return false;
 }
+
+}  // namespace reva

@@ -11,6 +11,8 @@
 #include <mutex>
 #include <vector>
 
+namespace reva {
+
 namespace {
 
 /// Mixeur SDL2 : le callback audio additionne toutes les voix en cours.
@@ -107,3 +109,5 @@ std::unique_ptr<AudioOutput> openAudioOutput() {
 }
 
 #endif
+
+}  // namespace reva

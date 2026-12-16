@@ -11,3 +11,4 @@ CMakeLists.txt
 captures/
 # Parties enregistrees (apprentissage du chemin conseille et de Larry)
 data/
+docs/html/

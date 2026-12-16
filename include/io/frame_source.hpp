@@ -8,6 +8,8 @@
 #include <memory>
 #include <string>
 
+namespace reva {
+
 class FrameSource {
  public:
   /// `path` : fichier vidéo, image fixe, index de webcam ("0", "1"...), flux réseau
@@ -31,5 +33,7 @@ class FrameSource {
   cv::Mat still_;
   bool live_ = false;
 };
+
+}  // namespace reva
 
 #endif

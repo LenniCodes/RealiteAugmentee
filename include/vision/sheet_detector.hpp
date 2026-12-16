@@ -5,6 +5,8 @@
 
 #include <opencv2/core.hpp>
 
+namespace reva {
+
 class SheetDetector {
  public:
   SheetDetector(const CameraParams& cam, const TrackerParams& p = TrackerParams());
@@ -20,5 +22,7 @@ class SheetDetector {
   cv::Rect searchRoi_;
   cv::Mat debugMask_;
 };
+
+}  // namespace reva
 
 #endif

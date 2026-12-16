@@ -9,6 +9,8 @@
 #include <chrono>
 #include <vector>
 
+namespace reva {
+
 MjpegPipe::~MjpegPipe() { close(); }
 
 bool MjpegPipe::open(const std::string& command) {
@@ -110,3 +112,5 @@ cv::Size MjpegPipe::size() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return latest_.size();
 }
+
+}  // namespace reva

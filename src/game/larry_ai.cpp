@@ -9,6 +9,8 @@
 #include <limits>
 #include <queue>
 
+namespace reva {
+
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -432,3 +434,5 @@ Vec2 LarryAI::chooseDestination(const Ball& ball, const std::vector<Wall>& barri
   thoughts_.destination = best;
   return best;
 }
+
+}  // namespace reva

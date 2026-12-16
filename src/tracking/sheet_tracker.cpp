@@ -7,6 +7,8 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
 
+namespace reva {
+
 namespace {
 
 bool validRect(const cv::Rect& r, int cols, int rows) {
@@ -205,3 +207,5 @@ bool SheetTracker::process(const cv::Mat& frame, double dt) {
   }
   return hasPose();
 }
+
+}  // namespace reva

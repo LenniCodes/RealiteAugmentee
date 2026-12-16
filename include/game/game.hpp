@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+namespace reva {
+
 enum class GamePhase {
   Ready,         ///< compte à rebours : le joueur tient la feuille dans sa position "à plat"
   Playing,
@@ -88,6 +90,9 @@ class Game {
   int level() const { return config_.number; }
   const LevelConfig& config() const { return config_; }
   const PhysicsParams& physics() const { return params_; }
+  /// Nouveaux paramètres physiques (réglages du joueur) : effet immédiat sur la boule, les murs
+  /// d'enceinte suivent au prochain niveau.
+  void setPhysics(const PhysicsParams& p) { params_ = p; }
   cv::Size2d sheet() const { return sheet_; }
 
   const Ball& ball() const { return ball_; }
@@ -166,5 +171,7 @@ class Game {
   bool haveFinished_ = false;
   bool started_ = false;  ///< un niveau a déjà été lancé (pour distinguer un nouveau niveau d'un essai)
 };
+
+}  // namespace reva
 
 #endif

@@ -3,6 +3,9 @@
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <cmath>
+
+namespace reva {
 
 namespace {
 // Codes de cv::waitKeyEx pour les flèches (GTK sous Linux, puis Windows).
@@ -16,7 +19,23 @@ PauseMenu::PauseMenu()
              {"Niveau 1", Action::Level1, 2},  {"Niveau 2", Action::Level2, 2},
              {"Niveau 3", Action::Level3, 2},  {"Niveau 4", Action::Level4, 3},
              {"Niveau 5", Action::Level5, 3},  {"Niveau 6", Action::Level6, 3},
-             {"Quitter", Action::Quit, 4}} {}
+             {"Mode : monde virtuel", Action::ToggleWorld, 4}, {"Rendu : OpenGL", Action::ToggleRenderer, 4},
+             {"Reglages : normal", Action::CyclePreset, 5}, {"Quitter", Action::Quit, 5}} {}
+
+void PauseMenu::setLabel(Action a, const std::string& label) {
+  for (Item& it : items_)
+    if (it.action == a) it.label = label;
+}
+
+void PauseMenu::setWorldMode(bool virtualWorld) {
+  setLabel(Action::ToggleWorld, virtualWorld ? "Mode : monde virtuel" : "Mode : realite augmentee");
+}
+
+int PauseMenu::indexOf(Action a) const {
+  for (int i = 0; i < int(items_.size()); ++i)
+    if (items_[i].action == a) return i;
+  return -1;
+}
 
 int PauseMenu::levelOf(Action a) {
   switch (a) {
@@ -49,8 +68,11 @@ PauseMenu::Action PauseMenu::onKey(int key) {
   else if (isEnter(key)) return choose(selected_);
   else if ((key & 0xFF) == 27 || key == 'p') return choose(0);  // Échap : reprendre
   else if (key == 'r') return choose(1);
-  else if (key >= '1' && key <= '6') return choose(2 + key - '1');
-  else if (key == 'q') return choose(n - 1);
+  else if (key == 'v') return choose(indexOf(Action::ToggleWorld));
+  else if (key == 'g') return choose(indexOf(Action::ToggleRenderer));
+  else if (key == 'e') return choose(indexOf(Action::CyclePreset));
+  else if (key >= '1' && key <= '6') return choose(indexOf(Action::Level1) + key - '1');
+  else if (key == 'q') return choose(indexOf(Action::Quit));
   return Action::None;
 }
 
@@ -85,7 +107,20 @@ int PauseMenu::itemAt(cv::Point p) const {
   std::vector<cv::Rect> r = layout(lastSize_);
   for (int i = 0; i < int(r.size()); ++i)
     if (r[i].contains(p)) return i;
-  return -1;
+  // Un peu à côté (entre deux boutons, rayon de la main qui tremble) : le bouton le plus proche,
+  // jusqu'à un tiers de la hauteur d'un bouton.
+  int best = -1;
+  double bestD = r.empty() ? 0.0 : r[0].height / 3.0;
+  for (int i = 0; i < int(r.size()); ++i) {
+    const double dx = std::max({r[i].x - p.x, 0, p.x - (r[i].x + r[i].width)});
+    const double dy = std::max({r[i].y - p.y, 0, p.y - (r[i].y + r[i].height)});
+    const double d = std::hypot(dx, dy);
+    if (d <= bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
 }
 
 void PauseMenu::draw(cv::Mat& img, const std::string& title) {
@@ -117,3 +152,5 @@ void PauseMenu::draw(cv::Mat& img, const std::string& title) {
   const std::string hint = "fleches + Entree, clic, ou viser + pincer (casque)   -   Echap : reprendre";
   centered(hint, {img.cols / 2, r.back().br().y + r[0].height}, scale * 0.55, cv::Scalar(200, 200, 200), 1);
 }
+
+}  // namespace reva

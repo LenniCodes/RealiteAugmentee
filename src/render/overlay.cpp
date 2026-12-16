@@ -8,6 +8,8 @@
 #include <opencv2/calib3d.hpp>
 #endif
 
+namespace reva {
+
 void drawCube(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec,
               const cv::Mat& tvec, float size) {
   float h = size / 2.f;
@@ -29,10 +31,15 @@ void drawCube(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec,
 
 void drawSheetOutline(cv::Mat& img, const Quad& corners) {
   if (corners.size() != 4) return;
+  // Code couleur des coins (ordre trié : 0 rouge, 1 vert, 2 bleu, 3 jaune) : on voit tout de
+  // suite si l'ordre des coins saute d'une image à l'autre.
+  const cv::Scalar colors[4] = {{0, 0, 255}, {0, 200, 0}, {255, 80, 0}, {0, 220, 255}};
   for (int i = 0; i < 4; ++i) {
     cv::line(img, corners[i], corners[(i + 1) % 4], {0, 255, 0}, 2, cv::LINE_AA);
-    cv::putText(img, std::to_string(i), corners[i] + cv::Point2f(8, -8),
-                cv::FONT_HERSHEY_SIMPLEX, 0.7, {0, 0, 255}, 2);
+    cv::circle(img, corners[i], 9, colors[i], 2, cv::LINE_AA);
+    cv::circle(img, corners[i], 3, colors[i], cv::FILLED, cv::LINE_AA);
+    cv::putText(img, std::to_string(i), corners[i] + cv::Point2f(10, -10),
+                cv::FONT_HERSHEY_SIMPLEX, 0.7, colors[i], 2, cv::LINE_AA);
   }
 }
 
@@ -44,3 +51,5 @@ void drawHud(cv::Mat& img, TrackState state, double algoMs, double fps,
                              st, algoMs, fps, reprojErr),
               {10, 30}, cv::FONT_HERSHEY_SIMPLEX, 0.7, {0, 255, 255}, 2);
 }
+
+}  // namespace reva

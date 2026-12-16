@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+namespace reva {
+
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 }
@@ -33,3 +35,5 @@ double OneEuroFilter::filter(double x, double dt) {
   xPrev_ += alpha(cutoff, dt) * (x - xPrev_);
   return xPrev_;
 }
+
+}  // namespace reva
